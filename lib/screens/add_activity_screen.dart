@@ -1,15 +1,25 @@
+import 'package:absensi_mobile/config/app_config.dart';
 import 'package:absensi_mobile/data/activity_data.dart';
 import 'package:absensi_mobile/models/activity_model.dart';
+import 'package:absensi_mobile/services/mobile_sync_service.dart';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 
 class AddActivityScreen extends StatefulWidget {
   final String? initialTitle;
+  final int? activityId;
+  final String? initialDate;
+  final String? initialStartTime;
+  final String? initialEndTime;
   final int? index;
 
   const AddActivityScreen({
     super.key,
     this.initialTitle,
+    this.activityId,
+    this.initialDate,
+    this.initialStartTime,
+    this.initialEndTime,
     this.index,
   });
 
@@ -17,12 +27,15 @@ class AddActivityScreen extends StatefulWidget {
   State<AddActivityScreen> createState() => _AddActivityScreenState();
 }
 
-class _AddActivityScreenState extends State<AddActivityScreen> with SingleTickerProviderStateMixin {
+class _AddActivityScreenState extends State<AddActivityScreen>
+    with SingleTickerProviderStateMixin {
   DateTime selectedDate = DateTime.now();
   TimeOfDay startTime = const TimeOfDay(hour: 9, minute: 0);
   TimeOfDay endTime = const TimeOfDay(hour: 16, minute: 0);
+  bool isSaving = false;
 
   late TextEditingController activityController;
+  late final MobileSyncService _syncService;
   late AnimationController _animationController;
   late Animation<double> _fadeAnimation;
   late Animation<double> _scaleAnimation;
@@ -31,12 +44,23 @@ class _AddActivityScreenState extends State<AddActivityScreen> with SingleTicker
   void initState() {
     super.initState();
     activityController = TextEditingController(text: widget.initialTitle ?? "");
-    
+    selectedDate = ActivityData.parseActivityDate(widget.initialDate ?? '') ??
+        selectedDate;
+    startTime = _parseTime(widget.initialStartTime) ?? startTime;
+    endTime = _parseTime(widget.initialEndTime) ?? endTime;
+    _syncService = MobileSyncService(
+      baseUrl: AppConfig.baseUrl,
+      fallbackBaseUrls: AppConfig.fallbackBaseUrls,
+    );
+
     _animationController = AnimationController(
       duration: const Duration(milliseconds: 600),
       vsync: this,
     )..forward();
-    _fadeAnimation = CurvedAnimation(parent: _animationController, curve: Curves.easeOut);
+    _fadeAnimation = CurvedAnimation(
+      parent: _animationController,
+      curve: Curves.easeOut,
+    );
     _scaleAnimation = Tween<double>(begin: 0.9, end: 1.0).animate(
       CurvedAnimation(parent: _animationController, curve: Curves.easeOutBack),
     );
@@ -45,6 +69,7 @@ class _AddActivityScreenState extends State<AddActivityScreen> with SingleTicker
   @override
   void dispose() {
     _animationController.dispose();
+    _syncService.dispose();
     activityController.dispose();
     super.dispose();
   }
@@ -68,9 +93,7 @@ class _AddActivityScreenState extends State<AddActivityScreen> with SingleTicker
       builder: (context, child) {
         return Theme(
           data: Theme.of(context).copyWith(
-            colorScheme: const ColorScheme.light(
-              primary: Color(0xFF0E0561),
-            ),
+            colorScheme: const ColorScheme.light(primary: Color(0xFF0E0561)),
           ),
           child: child!,
         );
@@ -82,6 +105,25 @@ class _AddActivityScreenState extends State<AddActivityScreen> with SingleTicker
     }
   }
 
+  TimeOfDay? _parseTime(String? value) {
+    if (value == null || value.isEmpty) return null;
+
+    final parts = value.split(':');
+    if (parts.length < 2) return null;
+
+    final hour = int.tryParse(parts[0]);
+    final minute = int.tryParse(parts[1]);
+    if (hour == null || minute == null) return null;
+
+    return TimeOfDay(hour: hour, minute: minute);
+  }
+
+  String _apiTime(TimeOfDay time) {
+    final hour = time.hour.toString().padLeft(2, '0');
+    final minute = time.minute.toString().padLeft(2, '0');
+    return '$hour:$minute';
+  }
+
   Future<void> pickTime(bool isStart) async {
     TimeOfDay? picked = await showTimePicker(
       context: context,
@@ -89,9 +131,7 @@ class _AddActivityScreenState extends State<AddActivityScreen> with SingleTicker
       builder: (context, child) {
         return Theme(
           data: Theme.of(context).copyWith(
-            colorScheme: const ColorScheme.light(
-              primary: Color(0xFF0E0561),
-            ),
+            colorScheme: const ColorScheme.light(primary: Color(0xFF0E0561)),
           ),
           child: child!,
         );
@@ -122,45 +162,84 @@ class _AddActivityScreenState extends State<AddActivityScreen> with SingleTicker
           ),
           backgroundColor: Colors.orange,
           behavior: SnackBarBehavior.floating,
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(10),
+          ),
         ),
       );
       return;
     }
 
-    if (widget.index != null) {
-      ActivityData.activities[widget.index!] = Activity(
-        title: activityController.text,
-        date: formatDate(),
-      );
-    } else {
-      ActivityData.activities.insert(
-        0,
+    setState(() {
+      isSaving = true;
+    });
+
+    try {
+      final title = activityController.text.trim();
+      final syncedActivity = widget.activityId != null
+          ? await _syncService.updateActivity(
+              id: widget.activityId!,
+              date: selectedDate,
+              title: title,
+              description: title,
+              startTime: _apiTime(startTime),
+              endTime: _apiTime(endTime),
+            )
+          : await _syncService.submitActivity(
+              date: selectedDate,
+              title: title,
+              description: title,
+              startTime: _apiTime(startTime),
+              endTime: _apiTime(endTime),
+            );
+
+      ActivityData.upsertActivity(
         Activity(
-          title: activityController.text,
-          date: formatDate(),
+          id: syncedActivity.id,
+          title: title,
+          date: ActivityData.formatStorageDate(selectedDate),
+          startTime: _apiTime(startTime),
+          endTime: _apiTime(endTime),
         ),
       );
-    }
 
-    await ActivityData.saveActivities();
+      await ActivityData.saveActivities();
 
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: const Row(
-          children: [
-            Icon(Icons.check_circle, color: Colors.white, size: 20),
-            SizedBox(width: 10),
-            Text("Activity saved successfully"),
-          ],
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: const Row(
+            children: [
+              Icon(Icons.check_circle, color: Colors.white, size: 20),
+              SizedBox(width: 10),
+              Text("Activity saved successfully"),
+            ],
+          ),
+          backgroundColor: Colors.green,
+          behavior: SnackBarBehavior.floating,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(10),
+          ),
         ),
-        backgroundColor: Colors.green,
-        behavior: SnackBarBehavior.floating,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-      ),
-    );
+      );
 
-    Navigator.pop(context, true);
+      Navigator.pop(context, true);
+    } on MobileSyncException catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(e.message),
+          backgroundColor: Colors.red.shade400,
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+    } finally {
+      if (mounted) {
+        setState(() {
+          isSaving = false;
+        });
+      }
+    }
   }
 
   @override
@@ -261,13 +340,10 @@ class _AddActivityScreenState extends State<AddActivityScreen> with SingleTicker
               ),
               const SizedBox(height: 8),
               Text(
-                widget.index == null 
-                    ? "Record your daily activity here" 
+                widget.index == null
+                    ? "Record your daily activity here"
                     : "Update your activity information",
-                style: TextStyle(
-                  fontSize: 13,
-                  color: Colors.grey.shade600,
-                ),
+                style: TextStyle(fontSize: 13, color: Colors.grey.shade600),
               ),
 
               const SizedBox(height: 30),
@@ -338,18 +414,28 @@ class _AddActivityScreenState extends State<AddActivityScreen> with SingleTicker
                             child: GestureDetector(
                               onTap: pickDate,
                               child: Container(
-                                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 16,
+                                  vertical: 14,
+                                ),
                                 decoration: BoxDecoration(
                                   color: const Color(0xFFF8F9FF),
                                   borderRadius: BorderRadius.circular(16),
-                                  border: Border.all(color: Colors.blue.withOpacity(0.2)),
+                                  border: Border.all(
+                                    color: Colors.blue.withOpacity(0.2),
+                                  ),
                                 ),
                                 child: Row(
-                                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                  mainAxisAlignment:
+                                      MainAxisAlignment.spaceBetween,
                                   children: [
                                     Row(
                                       children: [
-                                        Icon(Icons.calendar_today, size: 18, color: Colors.blue),
+                                        Icon(
+                                          Icons.calendar_today,
+                                          size: 18,
+                                          color: Colors.blue,
+                                        ),
                                         const SizedBox(width: 12),
                                         Text(
                                           formatDate(),
@@ -360,7 +446,11 @@ class _AddActivityScreenState extends State<AddActivityScreen> with SingleTicker
                                         ),
                                       ],
                                     ),
-                                    Icon(Icons.arrow_forward_ios, size: 14, color: Colors.grey.shade400),
+                                    Icon(
+                                      Icons.arrow_forward_ios,
+                                      size: 14,
+                                      color: Colors.grey.shade400,
+                                    ),
                                   ],
                                 ),
                               ),
@@ -378,20 +468,28 @@ class _AddActivityScreenState extends State<AddActivityScreen> with SingleTicker
                               decoration: BoxDecoration(
                                 color: const Color(0xFFF8F9FF),
                                 borderRadius: BorderRadius.circular(16),
-                                border: Border.all(color: Colors.green.withOpacity(0.2)),
+                                border: Border.all(
+                                  color: Colors.green.withOpacity(0.2),
+                                ),
                               ),
                               child: TextField(
                                 controller: activityController,
                                 maxLines: 5,
                                 style: const TextStyle(fontSize: 14),
                                 decoration: InputDecoration(
-                                  hintText: "Write your activity description...",
-                                  hintStyle: TextStyle(color: Colors.grey.shade400),
+                                  hintText:
+                                      "Write your activity description...",
+                                  hintStyle: TextStyle(
+                                    color: Colors.grey.shade400,
+                                  ),
                                   border: InputBorder.none,
                                   contentPadding: const EdgeInsets.all(16),
                                   focusedBorder: OutlineInputBorder(
                                     borderRadius: BorderRadius.circular(16),
-                                    borderSide: BorderSide(color: Colors.green, width: 1.5),
+                                    borderSide: BorderSide(
+                                      color: Colors.green,
+                                      width: 1.5,
+                                    ),
                                   ),
                                 ),
                               ),
@@ -411,7 +509,11 @@ class _AddActivityScreenState extends State<AddActivityScreen> with SingleTicker
                                     color: Colors.orange.withOpacity(0.1),
                                     borderRadius: BorderRadius.circular(8),
                                   ),
-                                  child: const Icon(Icons.access_time, size: 14, color: Colors.orange),
+                                  child: const Icon(
+                                    Icons.access_time,
+                                    size: 14,
+                                    color: Colors.orange,
+                                  ),
                                 ),
                                 const SizedBox(width: 8),
                                 const Text(
@@ -425,7 +527,7 @@ class _AddActivityScreenState extends State<AddActivityScreen> with SingleTicker
                               ],
                             ),
                           ),
-                          
+
                           Row(
                             children: [
                               Expanded(
@@ -476,7 +578,7 @@ class _AddActivityScreenState extends State<AddActivityScreen> with SingleTicker
                   ],
                 ),
                 child: ElevatedButton(
-                  onPressed: saveActivity,
+                  onPressed: isSaving ? null : saveActivity,
                   style: ElevatedButton.styleFrom(
                     backgroundColor: Colors.transparent,
                     foregroundColor: Colors.white,
@@ -488,10 +590,26 @@ class _AddActivityScreenState extends State<AddActivityScreen> with SingleTicker
                   child: Row(
                     mainAxisAlignment: MainAxisAlignment.center,
                     children: [
-                      Icon(widget.index == null ? Icons.save : Icons.update, size: 20),
+                      isSaving
+                          ? const SizedBox(
+                              width: 20,
+                              height: 20,
+                              child: CircularProgressIndicator(
+                                color: Colors.white,
+                                strokeWidth: 2,
+                              ),
+                            )
+                          : Icon(
+                              widget.index == null ? Icons.save : Icons.update,
+                              size: 20,
+                            ),
                       const SizedBox(width: 10),
                       Text(
-                        widget.index == null ? "Save Activity" : "Update Activity",
+                        isSaving
+                            ? "Saving..."
+                            : (widget.index == null
+                                  ? "Save Activity"
+                                  : "Update Activity"),
                         style: const TextStyle(
                           fontWeight: FontWeight.bold,
                           fontSize: 16,

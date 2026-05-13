@@ -1,3 +1,5 @@
+import 'package:absensi_mobile/config/app_config.dart';
+import 'package:absensi_mobile/services/auth_service.dart';
 import 'package:flutter/material.dart';
 
 class ResetPasswordPage extends StatefulWidget {
@@ -7,7 +9,8 @@ class ResetPasswordPage extends StatefulWidget {
   State<ResetPasswordPage> createState() => _ResetPasswordPageState();
 }
 
-class _ResetPasswordPageState extends State<ResetPasswordPage> with SingleTickerProviderStateMixin {
+class _ResetPasswordPageState extends State<ResetPasswordPage>
+    with SingleTickerProviderStateMixin {
   final currentController = TextEditingController();
   final newController = TextEditingController();
   final confirmController = TextEditingController();
@@ -15,7 +18,9 @@ class _ResetPasswordPageState extends State<ResetPasswordPage> with SingleTicker
   bool obscure1 = true;
   bool obscure2 = true;
   bool obscure3 = true;
-  
+  bool isSaving = false;
+  late final AuthService _authService;
+
   late AnimationController _animationController;
   late Animation<double> _fadeAnimation;
   late Animation<double> _scaleAnimation;
@@ -23,11 +28,18 @@ class _ResetPasswordPageState extends State<ResetPasswordPage> with SingleTicker
   @override
   void initState() {
     super.initState();
+    _authService = AuthService(
+      baseUrl: AppConfig.baseUrl,
+      fallbackBaseUrls: AppConfig.fallbackBaseUrls,
+    );
     _animationController = AnimationController(
       duration: const Duration(milliseconds: 800),
       vsync: this,
     )..forward();
-    _fadeAnimation = CurvedAnimation(parent: _animationController, curve: Curves.easeOut);
+    _fadeAnimation = CurvedAnimation(
+      parent: _animationController,
+      curve: Curves.easeOut,
+    );
     _scaleAnimation = Tween<double>(begin: 0.9, end: 1.0).animate(
       CurvedAnimation(parent: _animationController, curve: Curves.easeOutBack),
     );
@@ -35,99 +47,79 @@ class _ResetPasswordPageState extends State<ResetPasswordPage> with SingleTicker
 
   @override
   void dispose() {
+    currentController.dispose();
+    newController.dispose();
+    confirmController.dispose();
     _animationController.dispose();
+    _authService.dispose();
     super.dispose();
   }
 
-  void savePassword() {
+  Future<void> savePassword() async {
+    if (isSaving) return;
+
     if (currentController.text.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: const Row(
-            children: [
-              Icon(Icons.error_outline, color: Colors.white, size: 20),
-              SizedBox(width: 10),
-              Text("Please enter current password"),
-            ],
-          ),
-          backgroundColor: Colors.orange,
-          behavior: SnackBarBehavior.floating,
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-        ),
-      );
-      return;
-    }
-    
-    if (newController.text.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: const Row(
-            children: [
-              Icon(Icons.error_outline, color: Colors.white, size: 20),
-              SizedBox(width: 10),
-              Text("Please enter new password"),
-            ],
-          ),
-          backgroundColor: Colors.orange,
-          behavior: SnackBarBehavior.floating,
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-        ),
-      );
-      return;
-    }
-    
-    if (newController.text.length < 6) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: const Row(
-            children: [
-              Icon(Icons.error_outline, color: Colors.white, size: 20),
-              SizedBox(width: 10),
-              Text("Password must be at least 6 characters"),
-            ],
-          ),
-          backgroundColor: Colors.orange,
-          behavior: SnackBarBehavior.floating,
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-        ),
-      );
-      return;
-    }
-    
-    if (newController.text != confirmController.text) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: const Row(
-            children: [
-              Icon(Icons.error_outline, color: Colors.white, size: 20),
-              SizedBox(width: 10),
-              Text("Passwords are not the same"),
-            ],
-          ),
-          backgroundColor: Colors.red,
-          behavior: SnackBarBehavior.floating,
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-        ),
-      );
+      _showSnackBar("Please enter current password", Colors.orange);
       return;
     }
 
+    if (newController.text.isEmpty) {
+      _showSnackBar("Please enter new password", Colors.orange);
+      return;
+    }
+
+    if (newController.text.length < 6) {
+      _showSnackBar("Password must be at least 6 characters", Colors.orange);
+      return;
+    }
+
+    if (newController.text != confirmController.text) {
+      _showSnackBar("Passwords are not the same", Colors.red);
+      return;
+    }
+
+    setState(() => isSaving = true);
+
+    try {
+      await _authService.updatePassword(
+        currentPassword: currentController.text,
+        password: newController.text,
+        passwordConfirmation: confirmController.text,
+      );
+
+      if (!mounted) return;
+      _showSnackBar("Password successfully updated", Colors.green);
+      Navigator.pop(context, true);
+    } on AuthException catch (e) {
+      if (!mounted) return;
+      _showSnackBar(e.message, Colors.red);
+    } catch (_) {
+      if (!mounted) return;
+      _showSnackBar("Password update failed. Please try again.", Colors.red);
+    } finally {
+      if (mounted) setState(() => isSaving = false);
+    }
+  }
+
+  void _showSnackBar(String message, Color color) {
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
-        content: const Row(
+        content: Row(
           children: [
-            Icon(Icons.check_circle, color: Colors.white, size: 20),
-            SizedBox(width: 10),
-            Text("Password successfully updated"),
+            Icon(
+              color == Colors.green ? Icons.check_circle : Icons.error_outline,
+              color: Colors.white,
+              size: 20,
+            ),
+            const SizedBox(width: 10),
+            Expanded(child: Text(message)),
           ],
         ),
-        backgroundColor: Colors.green,
+        backgroundColor: color,
         behavior: SnackBarBehavior.floating,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
       ),
     );
-
-    Navigator.pop(context);
   }
 
   @override
@@ -158,16 +150,7 @@ class _ResetPasswordPageState extends State<ResetPasswordPage> with SingleTicker
             ),
             child: const Icon(Icons.arrow_back, size: 20),
           ),
-          onPressed: () async {
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(
-              content: Text("Password Successfully Updateed"),
-              backgroundColor: Colors.green,
-            ),
-          );
-
-          Navigator.pop(context, true); 
-        },
+          onPressed: () => Navigator.pop(context, false),
         ),
       ),
 
@@ -229,15 +212,12 @@ class _ResetPasswordPageState extends State<ResetPasswordPage> with SingleTicker
                   const SizedBox(height: 8),
                   Text(
                     "Create a new secure password",
-                    style: TextStyle(
-                      fontSize: 13,
-                      color: Colors.grey.shade600,
-                    ),
+                    style: TextStyle(fontSize: 13, color: Colors.grey.shade600),
                   ),
 
                   const SizedBox(height: 30),
 
-                  /// 🔥 FORM CARD
+                  ///FORM CARD
                   Container(
                     decoration: BoxDecoration(
                       color: Colors.white,
@@ -268,7 +248,9 @@ class _ResetPasswordPageState extends State<ResetPasswordPage> with SingleTicker
                               Container(
                                 padding: const EdgeInsets.all(8),
                                 decoration: BoxDecoration(
-                                  color: const Color(0xFF0E0561).withOpacity(0.1),
+                                  color: const Color(
+                                    0xFF0E0561,
+                                  ).withOpacity(0.1),
                                   borderRadius: BorderRadius.circular(12),
                                 ),
                                 child: const Icon(
@@ -342,7 +324,7 @@ class _ResetPasswordPageState extends State<ResetPasswordPage> with SingleTicker
 
                   const SizedBox(height: 30),
 
-                  /// 🔵 SAVE BUTTON
+                  ///SAVE BUTTON
                   Container(
                     width: double.infinity,
                     height: 55,
@@ -360,7 +342,7 @@ class _ResetPasswordPageState extends State<ResetPasswordPage> with SingleTicker
                       ],
                     ),
                     child: ElevatedButton(
-                      onPressed: savePassword,
+                      onPressed: isSaving ? null : savePassword,
                       style: ElevatedButton.styleFrom(
                         backgroundColor: Colors.transparent,
                         foregroundColor: Colors.white,
@@ -369,14 +351,14 @@ class _ResetPasswordPageState extends State<ResetPasswordPage> with SingleTicker
                           borderRadius: BorderRadius.circular(16),
                         ),
                       ),
-                      child: const Row(
+                      child: Row(
                         mainAxisAlignment: MainAxisAlignment.center,
                         children: [
-                          Icon(Icons.save, size: 20),
-                          SizedBox(width: 10),
+                          Icon(isSaving ? Icons.sync : Icons.save, size: 20),
+                          const SizedBox(width: 10),
                           Text(
-                            "Save New Password",
-                            style: TextStyle(
+                            isSaving ? "Saving..." : "Save New Password",
+                            style: const TextStyle(
                               fontWeight: FontWeight.bold,
                               fontSize: 16,
                             ),
@@ -397,7 +379,11 @@ class _ResetPasswordPageState extends State<ResetPasswordPage> with SingleTicker
                     ),
                     child: Row(
                       children: [
-                        Icon(Icons.info_outline, size: 16, color: Colors.blue.shade700),
+                        Icon(
+                          Icons.info_outline,
+                          size: 16,
+                          color: Colors.blue.shade700,
+                        ),
                         const SizedBox(width: 8),
                         Expanded(
                           child: Text(
@@ -422,7 +408,7 @@ class _ResetPasswordPageState extends State<ResetPasswordPage> with SingleTicker
     );
   }
 
-  /// 🔥 PASSWORD FIELD MODERN
+  ///PASSWORD FIELD MODERN
   Widget _passwordField(
     String label,
     TextEditingController controller,
@@ -474,7 +460,10 @@ class _ResetPasswordPageState extends State<ResetPasswordPage> with SingleTicker
               border: InputBorder.none,
               hintText: "Enter $label",
               hintStyle: TextStyle(color: Colors.grey.shade400, fontSize: 13),
-              contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+              contentPadding: const EdgeInsets.symmetric(
+                horizontal: 16,
+                vertical: 14,
+              ),
               suffixIcon: IconButton(
                 icon: Icon(
                   obscure ? Icons.visibility_off : Icons.visibility,

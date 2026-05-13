@@ -1,13 +1,16 @@
 import 'package:absensi_mobile/screens/main_screen.dart';
+import 'package:absensi_mobile/config/app_config.dart';
+import 'package:absensi_mobile/services/auth_service.dart';
+import 'package:absensi_mobile/services/attendance_location_service.dart';
+import 'package:absensi_mobile/services/dashboard_service.dart';
+import 'package:absensi_mobile/widgets/profile_photo.dart';
+import 'package:absensi_mobile/models/activity_model.dart';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'permit_screen.dart';
 import 'package:absensi_mobile/data/activity_data.dart';
-import 'package:geolocator/geolocator.dart';
-import 'package:geocoding/geocoding.dart';
 import 'package:absensi_mobile/screens/attendance_popup.dart';
-import 'dart:io';
 
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key});
@@ -16,94 +19,195 @@ class HomeScreen extends StatefulWidget {
   State<HomeScreen> createState() => _HomeScreenState();
 }
 
-class _HomeScreenState extends State<HomeScreen> with SingleTickerProviderStateMixin {
+class _HomeScreenState extends State<HomeScreen>
+    with SingleTickerProviderStateMixin {
   String? checkInTime;
   String? checkOutTime;
   String name = "";
   String major = "";
   String campus = "";
   String photoPath = "";
-  
+  late final AuthService _authService;
+  late final DashboardService _dashboardService;
 
   int present = 0;
   int permit = 0;
   int absent = 0;
-  
+  int workdays = 30;
+  bool canCheckIn = true;
+  bool canCheckOut = false;
+  bool isAttendanceLoading = false;
+  List<Activity> recentActivities = [];
+
   late AnimationController _greetingController;
   late Animation<double> _fadeAnimation;
 
   Future<void> loadProfile() async {
-  final prefs = await SharedPreferences.getInstance();
-  final email = prefs.getString("email") ?? "";
+    final prefs = await SharedPreferences.getInstance();
+    final email = prefs.getString("email") ?? "";
+    final apiBaseUrl = prefs.getString("api_base_url");
+    final webPhoto = prefs.getString("photo_url_$email");
 
-  setState(() {
-    name = prefs.getString("name") ?? "No Name";
-    major = prefs.getString("major_$email") ?? "Complete Your Profile";
-    campus = prefs.getString("campus_$email") ?? "-";
-    photoPath = prefs.getString("photo") ?? "";
-  });
-}
-
-  Future<void> saveData() async {
-  final prefs = await SharedPreferences.getInstance();
-
-  await prefs.setString("checkInTime", checkInTime ?? "");
-  await prefs.setString("checkOutTime", checkOutTime ?? "");
-  await prefs.setInt("present", present);
-  await prefs.setInt("permit", permit);
-  await prefs.setInt("absent", absent);
-  
-
-  await prefs.setString("date", DateFormat('yyyy-MM-dd').format(DateTime.now()));
-}
-
-Future<void> saveAttendanceStatus(String status) async {
-  final prefs = await SharedPreferences.getInstance();
-
-  String today = DateFormat('yyyy-MM-dd').format(DateTime.now());
-
-  await prefs.setString("attendance_$today", status);
-}
-
-Future<void> loadActivities() async {
-  await ActivityData.loadActivities();
-  setState(() {});
-}
-
-Future<void> loadData() async {
-  final prefs = await SharedPreferences.getInstance();
-
-  String today = DateFormat('yyyy-MM-dd').format(DateTime.now());
-  String savedDate = prefs.getString("date") ?? "";
-  String? lastCheckIn = prefs.getString("checkInTime");
-  
-
-
-  //kalau beda hari → reset
-  if (savedDate != today) {
-  if (lastCheckIn == null || lastCheckIn.isEmpty) {
-    await prefs.setString("attendance_$savedDate", "absent");
+    if (!mounted) return;
+    setState(() {
+      name = prefs.getString("name") ?? "No Name";
+      major = prefs.getString("major_$email") ?? "Complete Your Profile";
+      campus = prefs.getString("campus_$email") ?? "-";
+      photoPath = AppConfig.resolveImageUrl(webPhoto, apiBaseUrl: apiBaseUrl);
+    });
   }
 
-  await prefs.remove("checkInTime");
-  await prefs.remove("checkOutTime");
-}
+  Future<void> syncProfileFromWeb() async {
+    try {
+      await _authService.refreshSession();
+    } catch (_) {
+      return;
+    }
+    if (!mounted) return;
+    await loadProfile();
+  }
 
-  setState(() {
-    checkInTime = prefs.getString("checkInTime");
-    checkOutTime = prefs.getString("checkOutTime");
-    present = prefs.getInt("present") ?? 0;
-    permit = prefs.getInt("permit") ?? 0;
-    absent = prefs.getInt("absent") ?? 0;
-  });
-}
+  Future<void> saveData() async {
+    final prefs = await SharedPreferences.getInstance();
+
+    if (checkInTime == null || checkInTime!.isEmpty) {
+      await prefs.remove("checkInTime");
+    } else {
+      await prefs.setString("checkInTime", checkInTime!);
+    }
+
+    if (checkOutTime == null || checkOutTime!.isEmpty) {
+      await prefs.remove("checkOutTime");
+    } else {
+      await prefs.setString("checkOutTime", checkOutTime!);
+    }
+    await prefs.setInt("present", present);
+    await prefs.setInt("permit", permit);
+    await prefs.setInt("absent", absent);
+    await prefs.setInt("workdays", workdays);
+    await prefs.setBool("canCheckIn", canCheckIn);
+    await prefs.setBool("canCheckOut", canCheckOut);
+
+    await prefs.setString(
+      "date",
+      DateFormat('yyyy-MM-dd').format(DateTime.now()),
+    );
+  }
+
+  Future<void> saveAttendanceStatus(String status) async {
+    final prefs = await SharedPreferences.getInstance();
+
+    String today = DateFormat('yyyy-MM-dd').format(DateTime.now());
+
+    await prefs.setString("attendance_$today", status);
+  }
+
+  Future<void> loadActivities() async {
+    ActivityData.clear();
+    await ActivityData.loadActivities();
+    if (!mounted) return;
+    setState(() {
+      recentActivities = List<Activity>.from(ActivityData.activities);
+    });
+  }
+
+  Future<void> loadData() async {
+    final prefs = await SharedPreferences.getInstance();
+
+    String today = DateFormat('yyyy-MM-dd').format(DateTime.now());
+    String savedDate = prefs.getString("date") ?? "";
+    String? lastCheckIn = prefs.getString("checkInTime");
+
+    //kalau beda hari → reset
+    if (savedDate != today) {
+      if (lastCheckIn == null || lastCheckIn.isEmpty) {
+        await prefs.setString("attendance_$savedDate", "absent");
+      }
+
+      await prefs.remove("checkInTime");
+      await prefs.remove("checkOutTime");
+    }
+
+    final savedCheckInTime = prefs.getString("checkInTime");
+    final savedCheckOutTime = prefs.getString("checkOutTime");
+
+    setState(() {
+      checkInTime = savedCheckInTime == null || savedCheckInTime.isEmpty
+          ? null
+          : savedCheckInTime;
+      checkOutTime = savedCheckOutTime == null || savedCheckOutTime.isEmpty
+          ? null
+          : savedCheckOutTime;
+      present = 0;
+      permit = 0;
+      absent = 0;
+      workdays = 30;
+      canCheckIn = checkInTime == null;
+      canCheckOut = checkInTime != null && checkOutTime == null;
+    });
+  }
+
+  Future<void> syncDashboardFromWeb({bool showError = false}) async {
+    try {
+      final dashboard = await _dashboardService.fetchDashboard();
+      if (!mounted) return;
+
+      setState(() {
+        checkInTime = dashboard.checkInTime;
+        checkOutTime = dashboard.checkOutTime;
+        present = dashboard.present;
+        permit = dashboard.permit;
+        absent = dashboard.absent;
+        workdays = dashboard.workdays <= 0 ? 30 : dashboard.workdays;
+        canCheckIn = dashboard.canCheckIn;
+        canCheckOut = dashboard.canCheckOut;
+        recentActivities = dashboard.recentActivities
+            .map(
+              (activity) => Activity(
+                id: activity.id,
+                title: activity.title,
+                date: activity.date,
+                startTime: activity.startTime,
+                endTime: activity.endTime,
+              ),
+            )
+            .toList();
+      });
+
+      if (recentActivities.isNotEmpty) {
+        ActivityData.upsertActivities(recentActivities);
+        await ActivityData.saveActivities();
+      }
+
+      await saveData();
+    } on DashboardException catch (e) {
+      if (!showError || !mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(e.message),
+          backgroundColor: Colors.red.shade400,
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+    }
+  }
 
   @override
   void initState() {
     super.initState();
+    _authService = AuthService(
+      baseUrl: AppConfig.baseUrl,
+      fallbackBaseUrls: AppConfig.fallbackBaseUrls,
+    );
+    _dashboardService = DashboardService(
+      baseUrl: AppConfig.baseUrl,
+      fallbackBaseUrls: AppConfig.fallbackBaseUrls,
+    );
 
     loadData();
     loadProfile();
+    syncProfileFromWeb();
+    syncDashboardFromWeb();
     super.didChangeDependencies();
     loadData();
     loadProfile();
@@ -113,19 +217,24 @@ Future<void> loadData() async {
       duration: const Duration(milliseconds: 800),
       vsync: this,
     )..forward();
-    _fadeAnimation = CurvedAnimation(parent: _greetingController, curve: Curves.easeOut);
+    _fadeAnimation = CurvedAnimation(
+      parent: _greetingController,
+      curve: Curves.easeOut,
+    );
   }
 
   @override
   void dispose() {
     _greetingController.dispose();
+    _authService.dispose();
+    _dashboardService.dispose();
     super.dispose();
   }
 
   String getCurrentDate() {
     return DateFormat('EEEE, MMMM d, y').format(DateTime.now());
   }
-  
+
   String getGreeting() {
     final hour = DateTime.now().hour;
     if (hour < 12) return "Good Morning";
@@ -133,98 +242,163 @@ Future<void> loadData() async {
     return "Good Evening";
   }
 
+  int get statisticTotalDays => workdays <= 0 ? 30 : workdays;
+
   ///GET LOCATION
   Future<Map<String, String>> getCurrentLocation() async {
-    LocationPermission permission = await Geolocator.requestPermission();
+    return AttendanceLocationService.getCurrentLocation();
+  }
 
-    Position position = await Geolocator.getCurrentPosition(
-      desiredAccuracy: LocationAccuracy.high,
-    );
+  Future<Map<String, String>?> tryGetCurrentLocation() async {
+    try {
+      return await getCurrentLocation();
+    } catch (_) {
+      return null;
+    }
+  }
 
-    List<Placemark> placemarks = await placemarkFromCoordinates(
-      position.latitude,
-      position.longitude,
-    );
-
-    Placemark place = placemarks[0];
-
-    return {
-      "lat": position.latitude.toString(),
-      "lng": position.longitude.toString(),
-      "address":
-          "${place.street}, ${place.locality}, ${place.administrativeArea}",
-    };
+  Future<Map<String, String>?> tryGetQuickLocation() async {
+    return AttendanceLocationService.tryGetQuickLocation();
   }
 
   ///CHECK-IN
   void showCheckInSuccess(BuildContext context) async {
-    final time = DateFormat('hh:mm a').format(DateTime.now());
+    if (!canCheckIn || isAttendanceLoading) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: const Text(
+            "Check-in tidak tersedia. Hari ini sudah ada attendance atau permit.",
+          ),
+          backgroundColor: Colors.orange.shade400,
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+      return;
+    }
 
+    setState(() {
+      isAttendanceLoading = true;
+    });
+
+    final location = await tryGetQuickLocation();
+
+    try {
+      await _dashboardService.checkIn(
+        latitude: double.tryParse(location?["lat"] ?? ""),
+        longitude: double.tryParse(location?["lng"] ?? ""),
+      );
+
+      if (!mounted) return;
+      final time = DateFormat('HH:mm').format(DateTime.now());
       setState(() {
-    checkInTime = time;
-    present++;
-  });
+        checkInTime = time;
+        checkOutTime = null;
+        canCheckIn = false;
+        canCheckOut = true;
+        isAttendanceLoading = false;
+      });
 
-  await saveAttendanceStatus("present"); 
-  await saveData();
+      await saveAttendanceStatus("present");
+      await saveData();
 
-    AttendancePopup.show(
-    context,
-    text: "You have Checked-In at $time",
-    color: Colors.green,
-    icon: Icons.check,
-    location: null,
-  );
+      if (!mounted || !context.mounted) return;
+      AttendancePopup.show(
+        context,
+        text: "You have Checked-In at $time",
+        color: Colors.green,
+        icon: Icons.check,
+        location: location,
+      );
 
-  final location = await getCurrentLocation();
-
-  Navigator.pop(context);
-
-  AttendancePopup.show(
-    context,
-    text: "You have Checked-In at $time",
-    color: Colors.green,
-    icon: Icons.check,
-    location: location,
-  );
+      await syncDashboardFromWeb();
+    } on DashboardException catch (e) {
+      if (!mounted || !context.mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(e.message),
+          backgroundColor: Colors.red.shade400,
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+      await syncDashboardFromWeb();
+    } finally {
+      if (mounted) {
+        setState(() {
+          isAttendanceLoading = false;
+        });
+      }
+    }
   }
 
   ///CHECK-OUT
   void showCheckOutSuccess(BuildContext context) async {
-    final time = DateFormat('hh:mm a').format(DateTime.now());
+    if (!canCheckOut || isAttendanceLoading) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: const Text("Check-out bisa dilakukan setelah check-in."),
+          backgroundColor: Colors.orange.shade400,
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+      return;
+    }
 
     setState(() {
-      checkOutTime = time;
+      isAttendanceLoading = true;
     });
 
-    await saveData();
+    final location = await tryGetQuickLocation();
 
-    AttendancePopup.show(
-    context,
-    text: "You have Checked-Out at $time",
-    color: Colors.green,
-    icon: Icons.check,
-    location: null,
-  );
+    try {
+      await _dashboardService.checkOut(
+        latitude: double.tryParse(location?["lat"] ?? ""),
+        longitude: double.tryParse(location?["lng"] ?? ""),
+      );
 
-  final location = await getCurrentLocation();
+      if (!mounted) return;
+      final time = DateFormat('HH:mm').format(DateTime.now());
+      setState(() {
+        checkOutTime = time;
+        canCheckIn = false;
+        canCheckOut = false;
+        isAttendanceLoading = false;
+      });
+      await saveData();
 
-  Navigator.pop(context);
+      if (!mounted || !context.mounted) return;
+      AttendancePopup.show(
+        context,
+        text: "You have Checked-Out at $time",
+        color: Colors.green,
+        icon: Icons.check,
+        location: location,
+      );
 
-  AttendancePopup.show(
-    context,
-    text: "You have Checked-Out at $time",
-    color: Colors.green,
-    icon: Icons.check,
-    location: location,
-  );
+      await syncDashboardFromWeb();
+    } on DashboardException catch (e) {
+      if (!mounted || !context.mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(e.message),
+          backgroundColor: Colors.red.shade400,
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+      await syncDashboardFromWeb();
+    } finally {
+      if (mounted) {
+        setState(() {
+          isAttendanceLoading = false;
+        });
+      }
+    }
   }
 
   ///POPUP
-  
+
   @override
   Widget build(BuildContext context) {
-    final activities = ActivityData.activities;
+    final activities = recentActivities;
 
     return Scaffold(
       backgroundColor: const Color(0xFFF0F2F8),
@@ -238,8 +412,16 @@ Future<void> loadData() async {
               FadeTransition(
                 opacity: _fadeAnimation,
                 child: SlideTransition(
-                  position: Tween<Offset>(begin: const Offset(0, -0.2), end: Offset.zero)
-                      .animate(CurvedAnimation(parent: _greetingController, curve: Curves.easeOut)),
+                  position:
+                      Tween<Offset>(
+                        begin: const Offset(0, -0.2),
+                        end: Offset.zero,
+                      ).animate(
+                        CurvedAnimation(
+                          parent: _greetingController,
+                          curve: Curves.easeOut,
+                        ),
+                      ),
                   child: Row(
                     children: [
                       Container(
@@ -261,13 +443,10 @@ Future<void> loadData() async {
                         ),
                         child: Padding(
                           padding: const EdgeInsets.all(2),
-                          child: CircleAvatar(
+                          child: ProfilePhoto(
                             radius: 28,
-                            backgroundImage: photoPath.isNotEmpty
-                            ? (photoPath.startsWith('http')
-                                ? NetworkImage(photoPath)
-                                : FileImage(File(photoPath)) as ImageProvider)
-                            : const AssetImage('assets/images/profile.jpg'),
+                            photoPath: photoPath,
+                            initial: name,
                           ),
                         ),
                       ),
@@ -288,7 +467,10 @@ Future<void> loadData() async {
                                 ),
                                 const SizedBox(width: 6),
                                 Container(
-                                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 6,
+                                    vertical: 2,
+                                  ),
                                   decoration: BoxDecoration(
                                     color: Colors.green.withOpacity(0.1),
                                     borderRadius: BorderRadius.circular(8),
@@ -330,7 +512,11 @@ Future<void> loadData() async {
                             const SizedBox(height: 2),
                             Row(
                               children: [
-                                Icon(Icons.school, size: 12, color: Colors.grey.shade500),
+                                Icon(
+                                  Icons.school,
+                                  size: 12,
+                                  color: Colors.grey.shade500,
+                                ),
                                 const SizedBox(width: 4),
                                 Text(
                                   major,
@@ -360,15 +546,15 @@ Future<void> loadData() async {
 
               /// 📅 DATE CARD
               Container(
-                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 14,
+                  vertical: 8,
+                ),
                 decoration: BoxDecoration(
                   gradient: LinearGradient(
                     begin: Alignment.centerLeft,
                     end: Alignment.centerRight,
-                    colors: [
-                      Colors.white,
-                      const Color(0xFFF8F9FF),
-                    ],
+                    colors: [Colors.white, const Color(0xFFF8F9FF)],
                   ),
                   borderRadius: BorderRadius.circular(16),
                   boxShadow: [
@@ -388,7 +574,11 @@ Future<void> loadData() async {
                         color: const Color(0xFF0E0561).withOpacity(0.1),
                         borderRadius: BorderRadius.circular(10),
                       ),
-                      child: Icon(Icons.calendar_today, size: 14, color: const Color(0xFF0E0561)),
+                      child: Icon(
+                        Icons.calendar_today,
+                        size: 14,
+                        color: const Color(0xFF0E0561),
+                      ),
                     ),
                     const SizedBox(width: 8),
                     Text(
@@ -430,7 +620,6 @@ Future<void> loadData() async {
                             color: const Color(0xFF0E0561).withOpacity(0.1),
                             borderRadius: BorderRadius.circular(10),
                           ),
-                          
                         ),
                         const SizedBox(width: 8),
                         const Text(
@@ -451,12 +640,12 @@ Future<void> loadData() async {
                           child: Container(
                             padding: const EdgeInsets.all(12),
                             decoration: BoxDecoration(
-                              color: checkInTime != null 
+                              color: checkInTime != null
                                   ? Colors.green.withOpacity(0.1)
                                   : Colors.grey.withOpacity(0.05),
                               borderRadius: BorderRadius.circular(16),
                               border: Border.all(
-                                color: checkInTime != null 
+                                color: checkInTime != null
                                     ? Colors.green.withOpacity(0.3)
                                     : Colors.grey.withOpacity(0.2),
                               ),
@@ -466,11 +655,17 @@ Future<void> loadData() async {
                                 Container(
                                   padding: const EdgeInsets.all(8),
                                   decoration: BoxDecoration(
-                                    color: checkInTime != null ? Colors.green : Colors.grey,
+                                    color: checkInTime != null
+                                        ? Colors.green
+                                        : Colors.grey,
                                     shape: BoxShape.circle,
                                     boxShadow: [
                                       BoxShadow(
-                                        color: (checkInTime != null ? Colors.green : Colors.grey).withOpacity(0.3),
+                                        color:
+                                            (checkInTime != null
+                                                    ? Colors.green
+                                                    : Colors.grey)
+                                                .withOpacity(0.3),
                                         blurRadius: 8,
                                       ),
                                     ],
@@ -487,7 +682,9 @@ Future<void> loadData() async {
                                   style: TextStyle(
                                     fontSize: 10,
                                     fontWeight: FontWeight.w600,
-                                    color: checkInTime != null ? Colors.green : Colors.grey.shade500,
+                                    color: checkInTime != null
+                                        ? Colors.green
+                                        : Colors.grey.shade500,
                                   ),
                                 ),
                                 const SizedBox(height: 4),
@@ -502,7 +699,10 @@ Future<void> loadData() async {
                                   )
                                 else
                                   Container(
-                                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 8,
+                                      vertical: 4,
+                                    ),
                                     decoration: BoxDecoration(
                                       color: Colors.grey.shade200,
                                       borderRadius: BorderRadius.circular(8),
@@ -520,7 +720,7 @@ Future<void> loadData() async {
                           ),
                         ),
                         const SizedBox(width: 12),
-                        
+
                         /// CHECK-OUT
                         Expanded(
                           child: Container(
@@ -536,10 +736,12 @@ Future<void> loadData() async {
                                       ],
                                     )
                                   : null,
-                              color: checkOutTime == null ? Colors.grey.withOpacity(0.05) : null,
+                              color: checkOutTime == null
+                                  ? Colors.grey.withOpacity(0.05)
+                                  : null,
                               borderRadius: BorderRadius.circular(16),
                               border: Border.all(
-                                color: checkOutTime != null 
+                                color: checkOutTime != null
                                     ? Colors.red.withOpacity(0.3)
                                     : Colors.grey.withOpacity(0.2),
                               ),
@@ -549,11 +751,17 @@ Future<void> loadData() async {
                                 Container(
                                   padding: const EdgeInsets.all(8),
                                   decoration: BoxDecoration(
-                                    color: checkOutTime != null ? Colors.red : Colors.grey,
+                                    color: checkOutTime != null
+                                        ? Colors.red
+                                        : Colors.grey,
                                     shape: BoxShape.circle,
                                     boxShadow: [
                                       BoxShadow(
-                                        color: (checkOutTime != null ? Colors.red : Colors.grey).withOpacity(0.3),
+                                        color:
+                                            (checkOutTime != null
+                                                    ? Colors.red
+                                                    : Colors.grey)
+                                                .withOpacity(0.3),
                                         blurRadius: 8,
                                       ),
                                     ],
@@ -570,7 +778,9 @@ Future<void> loadData() async {
                                   style: TextStyle(
                                     fontSize: 10,
                                     fontWeight: FontWeight.w600,
-                                    color: checkOutTime != null ? Colors.red : Colors.grey.shade500,
+                                    color: checkOutTime != null
+                                        ? Colors.red
+                                        : Colors.grey.shade500,
                                   ),
                                 ),
                                 const SizedBox(height: 4),
@@ -585,7 +795,10 @@ Future<void> loadData() async {
                                   )
                                 else
                                   Container(
-                                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 8,
+                                      vertical: 4,
+                                    ),
                                     decoration: BoxDecoration(
                                       color: Colors.grey.shade200,
                                       borderRadius: BorderRadius.circular(8),
@@ -604,6 +817,7 @@ Future<void> loadData() async {
                         ),
                       ],
                     ),
+
                     /// TIMELINE CONNECTOR
                     if (checkInTime != null && checkOutTime != null)
                       Padding(
@@ -631,10 +845,7 @@ Future<void> loadData() async {
                   gradient: LinearGradient(
                     begin: Alignment.topLeft,
                     end: Alignment.bottomRight,
-                    colors: [
-                      const Color(0xFF0E0561),
-                      const Color(0xFF1A0F7A),
-                    ],
+                    colors: [const Color(0xFF0E0561), const Color(0xFF1A0F7A)],
                   ),
                   borderRadius: BorderRadius.circular(20),
                   boxShadow: [
@@ -650,7 +861,11 @@ Future<void> loadData() async {
                   children: [
                     Row(
                       children: [
-                        const Icon(Icons.bar_chart, size: 16, color: Colors.white),
+                        const Icon(
+                          Icons.bar_chart,
+                          size: 16,
+                          color: Colors.white,
+                        ),
                         const SizedBox(width: 8),
                         const Text(
                           "Monthly Statistics",
@@ -682,9 +897,16 @@ Future<void> loadData() async {
                                     alignment: Alignment.center,
                                     children: [
                                       CircularProgressIndicator(
-                                        value: present > 0 ? (present / 30).clamp(0.0, 1.0) : 0.0,
-                                        backgroundColor: Colors.white.withOpacity(0.2),
-                                        valueColor: const AlwaysStoppedAnimation<Color>(Colors.green),
+                                        value: present > 0
+                                            ? (present / statisticTotalDays)
+                                                  .clamp(0.0, 1.0)
+                                            : 0.0,
+                                        backgroundColor: Colors.white
+                                            .withOpacity(0.2),
+                                        valueColor:
+                                            const AlwaysStoppedAnimation<Color>(
+                                              Colors.green,
+                                            ),
                                         strokeWidth: 4,
                                       ),
                                       Text(
@@ -712,7 +934,7 @@ Future<void> loadData() async {
                           ),
                         ),
                         const SizedBox(width: 8),
-                        
+
                         /// PERMIT
                         Expanded(
                           child: Container(
@@ -730,9 +952,16 @@ Future<void> loadData() async {
                                     alignment: Alignment.center,
                                     children: [
                                       CircularProgressIndicator(
-                                        value: permit > 0 ? (permit / 30).clamp(0.0, 1.0) : 0.0,
-                                        backgroundColor: Colors.white.withOpacity(0.2),
-                                        valueColor: const AlwaysStoppedAnimation<Color>(Colors.orange),
+                                        value: permit > 0
+                                            ? (permit / statisticTotalDays)
+                                                  .clamp(0.0, 1.0)
+                                            : 0.0,
+                                        backgroundColor: Colors.white
+                                            .withOpacity(0.2),
+                                        valueColor:
+                                            const AlwaysStoppedAnimation<Color>(
+                                              Colors.orange,
+                                            ),
                                         strokeWidth: 4,
                                       ),
                                       Text(
@@ -760,7 +989,7 @@ Future<void> loadData() async {
                           ),
                         ),
                         const SizedBox(width: 8),
-                        
+
                         /// ABSENT
                         Expanded(
                           child: Container(
@@ -778,9 +1007,16 @@ Future<void> loadData() async {
                                     alignment: Alignment.center,
                                     children: [
                                       CircularProgressIndicator(
-                                        value: absent > 0 ? (absent / 30).clamp(0.0, 1.0) : 0.0,
-                                        backgroundColor: Colors.white.withOpacity(0.2),
-                                        valueColor: const AlwaysStoppedAnimation<Color>(Colors.red),
+                                        value: absent > 0
+                                            ? (absent / statisticTotalDays)
+                                                  .clamp(0.0, 1.0)
+                                            : 0.0,
+                                        backgroundColor: Colors.white
+                                            .withOpacity(0.2),
+                                        valueColor:
+                                            const AlwaysStoppedAnimation<Color>(
+                                              Colors.red,
+                                            ),
                                         strokeWidth: 4,
                                       ),
                                       Text(
@@ -810,6 +1046,7 @@ Future<void> loadData() async {
                       ],
                     ),
                     const SizedBox(height: 12),
+
                     /// LEGEND
                     Row(
                       mainAxisAlignment: MainAxisAlignment.center,
@@ -827,7 +1064,7 @@ Future<void> loadData() async {
 
               const SizedBox(height: 16),
 
-              /// ⚡ QUICK ACTION - FLOATING BUTTON STYLE
+              ///QUICK ACTION - FLOATING BUTTON STYLE
               Container(
                 padding: const EdgeInsets.all(16),
                 decoration: BoxDecoration(
@@ -852,7 +1089,11 @@ Future<void> loadData() async {
                             color: const Color(0xFF0E0561).withOpacity(0.1),
                             borderRadius: BorderRadius.circular(10),
                           ),
-                          child: const Icon(Icons.flash_on, size: 16, color: Color(0xFF0E0561)),
+                          child: const Icon(
+                            Icons.flash_on,
+                            size: 16,
+                            color: Color(0xFF0E0561),
+                          ),
                         ),
                         const SizedBox(width: 8),
                         const Text(
@@ -876,12 +1117,17 @@ Future<void> loadData() async {
                               padding: const EdgeInsets.symmetric(vertical: 12),
                               decoration: BoxDecoration(
                                 gradient: const LinearGradient(
-                                  colors: [Color(0xFF4FACFE), Color(0xFF00F2FE)],
+                                  colors: [
+                                    Color(0xFF4FACFE),
+                                    Color(0xFF00F2FE),
+                                  ],
                                 ),
                                 borderRadius: BorderRadius.circular(30),
                                 boxShadow: [
                                   BoxShadow(
-                                    color: const Color(0xFF4FACFE).withOpacity(0.4),
+                                    color: const Color(
+                                      0xFF4FACFE,
+                                    ).withOpacity(0.4),
                                     blurRadius: 8,
                                     offset: const Offset(0, 3),
                                   ),
@@ -890,7 +1136,11 @@ Future<void> loadData() async {
                               child: Row(
                                 mainAxisAlignment: MainAxisAlignment.center,
                                 children: [
-                                  const Icon(Icons.login, color: Colors.white, size: 18),
+                                  const Icon(
+                                    Icons.login,
+                                    color: Colors.white,
+                                    size: 18,
+                                  ),
                                   const SizedBox(width: 8),
                                   const Text(
                                     "Check-In",
@@ -906,7 +1156,7 @@ Future<void> loadData() async {
                           ),
                         ),
                         const SizedBox(width: 12),
-                        
+
                         /// CHECK-OUT BUTTON (PILL STYLE)
                         Expanded(
                           child: GestureDetector(
@@ -915,12 +1165,17 @@ Future<void> loadData() async {
                               padding: const EdgeInsets.symmetric(vertical: 12),
                               decoration: BoxDecoration(
                                 gradient: const LinearGradient(
-                                  colors: [Color(0xFFFF5F6D), Color(0xFFFFC371)],
+                                  colors: [
+                                    Color(0xFFFF5F6D),
+                                    Color(0xFFFFC371),
+                                  ],
                                 ),
                                 borderRadius: BorderRadius.circular(30),
                                 boxShadow: [
                                   BoxShadow(
-                                    color: const Color(0xFFFF5F6D).withOpacity(0.4),
+                                    color: const Color(
+                                      0xFFFF5F6D,
+                                    ).withOpacity(0.4),
                                     blurRadius: 8,
                                     offset: const Offset(0, 3),
                                   ),
@@ -929,7 +1184,11 @@ Future<void> loadData() async {
                               child: Row(
                                 mainAxisAlignment: MainAxisAlignment.center,
                                 children: [
-                                  const Icon(Icons.logout, color: Colors.white, size: 18),
+                                  const Icon(
+                                    Icons.logout,
+                                    color: Colors.white,
+                                    size: 18,
+                                  ),
                                   const SizedBox(width: 8),
                                   const Text(
                                     "Check-Out",
@@ -960,24 +1219,25 @@ Future<void> loadData() async {
                                 ),
                               );
                               if (result == true) {
-                                setState(() {
-                                  permit++;
-                                });
-                                await saveData();
                                 await saveAttendanceStatus("permit");
-                                await loadData();
+                                await syncDashboardFromWeb(showError: true);
                               }
                             },
                             child: Container(
                               padding: const EdgeInsets.symmetric(vertical: 12),
                               decoration: BoxDecoration(
                                 gradient: const LinearGradient(
-                                  colors: [Color(0xFFF7971E), Color(0xFFFFD200)],
+                                  colors: [
+                                    Color(0xFFF7971E),
+                                    Color(0xFFFFD200),
+                                  ],
                                 ),
                                 borderRadius: BorderRadius.circular(16),
                                 boxShadow: [
                                   BoxShadow(
-                                    color: const Color(0xFFF7971E).withOpacity(0.4),
+                                    color: const Color(
+                                      0xFFF7971E,
+                                    ).withOpacity(0.4),
                                     blurRadius: 8,
                                     offset: const Offset(0, 3),
                                   ),
@@ -986,7 +1246,11 @@ Future<void> loadData() async {
                               child: Row(
                                 mainAxisAlignment: MainAxisAlignment.center,
                                 children: [
-                                  const Icon(Icons.description, color: Colors.white, size: 18),
+                                  const Icon(
+                                    Icons.description,
+                                    color: Colors.white,
+                                    size: 18,
+                                  ),
                                   const SizedBox(width: 8),
                                   const Text(
                                     "Permit",
@@ -1002,7 +1266,7 @@ Future<void> loadData() async {
                           ),
                         ),
                         const SizedBox(width: 12),
-                        
+
                         /// ACTIVITY BUTTON (CARD STYLE)
                         Expanded(
                           child: GestureDetector(
@@ -1010,11 +1274,12 @@ Future<void> loadData() async {
                               Navigator.push(
                                 context,
                                 MaterialPageRoute(
-                                  builder: (_) => const MainScreen(initialIndex: 2),
+                                  builder: (_) =>
+                                      const MainScreen(initialIndex: 2),
                                 ),
                               ).then((_) async {
-                                await loadActivities(); 
-                                loadData();
+                                await loadActivities();
+                                await syncDashboardFromWeb();
                                 loadProfile();
                               });
                             },
@@ -1022,12 +1287,17 @@ Future<void> loadData() async {
                               padding: const EdgeInsets.symmetric(vertical: 12),
                               decoration: BoxDecoration(
                                 gradient: const LinearGradient(
-                                  colors: [Color(0xFF43E97B), Color(0xFF38F9D7)],
+                                  colors: [
+                                    Color(0xFF43E97B),
+                                    Color(0xFF38F9D7),
+                                  ],
                                 ),
                                 borderRadius: BorderRadius.circular(16),
                                 boxShadow: [
                                   BoxShadow(
-                                    color: const Color(0xFF43E97B).withOpacity(0.4),
+                                    color: const Color(
+                                      0xFF43E97B,
+                                    ).withOpacity(0.4),
                                     blurRadius: 8,
                                     offset: const Offset(0, 3),
                                   ),
@@ -1036,7 +1306,11 @@ Future<void> loadData() async {
                               child: Row(
                                 mainAxisAlignment: MainAxisAlignment.center,
                                 children: [
-                                  const Icon(Icons.add, color: Colors.white, size: 18),
+                                  const Icon(
+                                    Icons.add,
+                                    color: Colors.white,
+                                    size: 18,
+                                  ),
                                   const SizedBox(width: 8),
                                   const Text(
                                     "Activity",
@@ -1087,7 +1361,11 @@ Future<void> loadData() async {
                                 color: const Color(0xFF0E0561).withOpacity(0.1),
                                 borderRadius: BorderRadius.circular(10),
                               ),
-                              child: const Icon(Icons.history, size: 16, color: Color(0xFF0E0561)),
+                              child: const Icon(
+                                Icons.history,
+                                size: 16,
+                                color: Color(0xFF0E0561),
+                              ),
                             ),
                             const SizedBox(width: 8),
                             const Text(
@@ -1105,14 +1383,18 @@ Future<void> loadData() async {
                             Navigator.push(
                               context,
                               MaterialPageRoute(
-                                builder: (_) => const MainScreen(initialIndex: 2),
+                                builder: (_) =>
+                                    const MainScreen(initialIndex: 2),
                               ),
                             ).then((_) async {
                               await loadActivities(); // 🔥 INI PENTING
                             });
                           },
                           child: Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 4,
+                            ),
                             decoration: BoxDecoration(
                               color: const Color(0xFF0E0561).withOpacity(0.08),
                               borderRadius: BorderRadius.circular(12),
@@ -1128,7 +1410,11 @@ Future<void> loadData() async {
                                   ),
                                 ),
                                 const SizedBox(width: 2),
-                                Icon(Icons.arrow_forward, size: 12, color: const Color(0xFF0E0561)),
+                                Icon(
+                                  Icons.arrow_forward,
+                                  size: 12,
+                                  color: const Color(0xFF0E0561),
+                                ),
                               ],
                             ),
                           ),
@@ -1142,11 +1428,18 @@ Future<void> loadData() async {
                             child: Center(
                               child: Column(
                                 children: [
-                                  Icon(Icons.inbox, size: 40, color: Colors.grey),
+                                  Icon(
+                                    Icons.inbox,
+                                    size: 40,
+                                    color: Colors.grey,
+                                  ),
                                   SizedBox(height: 8),
                                   Text(
                                     "No activities yet",
-                                    style: TextStyle(color: Colors.grey, fontSize: 12),
+                                    style: TextStyle(
+                                      color: Colors.grey,
+                                      fontSize: 12,
+                                    ),
                                   ),
                                 ],
                               ),
@@ -1158,7 +1451,7 @@ Future<void> loadData() async {
                                 title: item.title,
                                 date: item.date,
                               );
-                            }).toList(), // ✅ PERBAIKAN: toList() bukan toRealistic()
+                            }).toList(),
                           ),
                   ],
                 ),
@@ -1169,25 +1462,19 @@ Future<void> loadData() async {
       ),
     );
   }
-  
+
   Widget _buildLegend(Color color, String label) {
     return Row(
       children: [
         Container(
           width: 8,
           height: 8,
-          decoration: BoxDecoration(
-            color: color,
-            shape: BoxShape.circle,
-          ),
+          decoration: BoxDecoration(color: color, shape: BoxShape.circle),
         ),
         const SizedBox(width: 4),
         Text(
           label,
-          style: TextStyle(
-            color: Colors.white.withOpacity(0.7),
-            fontSize: 9,
-          ),
+          style: TextStyle(color: Colors.white.withOpacity(0.7), fontSize: 9),
         ),
       ],
     );
@@ -1199,10 +1486,7 @@ class _ActivityItem extends StatelessWidget {
   final String title;
   final String date;
 
-  const _ActivityItem({
-    required this.title,
-    required this.date,
-  });
+  const _ActivityItem({required this.title, required this.date});
 
   @override
   Widget build(BuildContext context) {
@@ -1244,11 +1528,18 @@ class _ActivityItem extends StatelessWidget {
                 const SizedBox(height: 4),
                 Row(
                   children: [
-                    Icon(Icons.access_time, size: 10, color: Colors.grey.shade500),
+                    Icon(
+                      Icons.access_time,
+                      size: 10,
+                      color: Colors.grey.shade500,
+                    ),
                     const SizedBox(width: 4),
                     Text(
                       date,
-                      style: TextStyle(fontSize: 10, color: Colors.grey.shade500),
+                      style: TextStyle(
+                        fontSize: 10,
+                        color: Colors.grey.shade500,
+                      ),
                     ),
                   ],
                 ),

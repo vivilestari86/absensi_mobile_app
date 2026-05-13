@@ -1,5 +1,7 @@
+import 'package:absensi_mobile/config/app_config.dart';
+import 'package:absensi_mobile/data/activity_data.dart';
+import 'package:absensi_mobile/services/auth_service.dart';
 import 'package:flutter/material.dart';
-import 'home_screen.dart';
 import 'main_screen.dart';
 import 'package:google_sign_in/google_sign_in.dart';
 import 'package:firebase_auth/firebase_auth.dart';
@@ -15,10 +17,82 @@ class LoginScreen extends StatefulWidget {
 class _LoginScreenState extends State<LoginScreen> {
   bool isObscure = true;
   bool isHovered = false;
+  bool isLoading = false;
 
   final _formKey = GlobalKey<FormState>();
   final emailController = TextEditingController();
   final passwordController = TextEditingController();
+  late final AuthService _authService;
+
+  @override
+  void initState() {
+    super.initState();
+    _authService = AuthService(
+      baseUrl: AppConfig.baseUrl,
+      fallbackBaseUrls: AppConfig.fallbackBaseUrls,
+    );
+  }
+
+  @override
+  void dispose() {
+    emailController.dispose();
+    passwordController.dispose();
+    _authService.dispose();
+    super.dispose();
+  }
+
+  Future<void> signInWithEmailPassword() async {
+    if (!_formKey.currentState!.validate()) {
+      _showErrorSnackBar('Please fill in your email and password correctly');
+      return;
+    }
+
+    setState(() {
+      isLoading = true;
+    });
+
+    try {
+      await _authService.login(
+        email: emailController.text.trim(),
+        password: passwordController.text,
+      );
+      ActivityData.clear();
+
+      if (!mounted) return;
+
+      Navigator.of(context).pushAndRemoveUntil(
+        MaterialPageRoute(
+          builder: (context) => const MainScreen(),
+        ),
+        (route) => false,
+      );
+    } on AuthException catch (e) {
+      if (!mounted) return;
+      _showErrorSnackBar(e.message);
+    } catch (_) {
+      if (!mounted) return;
+      _showErrorSnackBar('Login gagal. Periksa email dan password.');
+    } finally {
+      if (mounted) {
+        setState(() {
+          isLoading = false;
+        });
+      }
+    }
+  }
+
+  void _showErrorSnackBar(String message) {
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(message),
+        behavior: SnackBarBehavior.floating,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(10),
+        ),
+        backgroundColor: Colors.red.shade400,
+      ),
+    );
+  }
 
   Future<void> signInWithGoogle(BuildContext context) async {
   try {
@@ -50,6 +124,7 @@ class _LoginScreenState extends State<LoginScreen> {
     await prefs.setString("name", user?.displayName ?? "");
     await prefs.setString("email", user?.email ?? "");
     await prefs.setString("photo", user?.photoURL ?? "");
+    ActivityData.clear();
     
 
     ///(DELAY BIAR STABIL)
@@ -419,42 +494,7 @@ class _LoginScreenState extends State<LoginScreen> {
                         width: double.infinity,
                         height: 52,
                         child: ElevatedButton(
-                          onPressed: () async {
-                            if (_formKey.currentState!.validate()) {
-                              showDialog(
-                                context: context,
-                                barrierDismissible: false,
-                                builder: (context) => const Center(
-                                  child: CircularProgressIndicator(
-                                    color: Color(0xFF0E0561),
-                                  ),
-                                ),
-                              );
-                              
-                              await Future.delayed(const Duration(milliseconds: 800));
-                              
-                              if (context.mounted) {
-                                Navigator.pop(context);
-                                Navigator.pushReplacement(
-                                  context,
-                                  MaterialPageRoute(
-                                    builder: (context) => const MainScreen(),
-                                  ),
-                                );
-                              }
-                            } else {
-                              ScaffoldMessenger.of(context).showSnackBar(
-                                SnackBar(
-                                  content: const Text('Please fill in your email and password correctly'),
-                                  behavior: SnackBarBehavior.floating,
-                                  shape: RoundedRectangleBorder(
-                                    borderRadius: BorderRadius.circular(10),
-                                  ),
-                                  backgroundColor: Colors.red.shade400,
-                                ),
-                              );
-                            }
-                          },
+                          onPressed: isLoading ? null : signInWithEmailPassword,
                           style: ElevatedButton.styleFrom(
                             backgroundColor: const Color(0xFF0E0561),
                             foregroundColor: Colors.white,
@@ -464,14 +504,23 @@ class _LoginScreenState extends State<LoginScreen> {
                               borderRadius: BorderRadius.circular(30),
                             ),
                           ),
-                          child: const Text(
-                            "Sign In",
-                            style: TextStyle(
-                              fontSize: 16,
-                              fontWeight: FontWeight.bold,
-                              letterSpacing: 1,
-                            ),
-                          ),
+                          child: isLoading
+                              ? const SizedBox(
+                                  width: 22,
+                                  height: 22,
+                                  child: CircularProgressIndicator(
+                                    color: Colors.white,
+                                    strokeWidth: 2.5,
+                                  ),
+                                )
+                              : const Text(
+                                  "Sign In",
+                                  style: TextStyle(
+                                    fontSize: 16,
+                                    fontWeight: FontWeight.bold,
+                                    letterSpacing: 1,
+                                  ),
+                                ),
                         ),
                       ),
 

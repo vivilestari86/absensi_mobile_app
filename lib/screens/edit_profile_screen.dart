@@ -1,3 +1,6 @@
+import 'package:absensi_mobile/config/app_config.dart';
+import 'package:absensi_mobile/services/auth_service.dart';
+import 'package:absensi_mobile/widgets/profile_photo.dart';
 import 'package:flutter/material.dart';
 import 'dart:io';
 import 'package:image_picker/image_picker.dart';
@@ -12,7 +15,8 @@ class EditProfilePage extends StatefulWidget {
   State<EditProfilePage> createState() => _EditProfilePageState();
 }
 
-class _EditProfilePageState extends State<EditProfilePage> with SingleTickerProviderStateMixin {
+class _EditProfilePageState extends State<EditProfilePage>
+    with SingleTickerProviderStateMixin {
   late TextEditingController nameController;
   late TextEditingController nimController;
   late TextEditingController prodiController;
@@ -25,6 +29,8 @@ class _EditProfilePageState extends State<EditProfilePage> with SingleTickerProv
   String? photoPath;
 
   String gender = "Female";
+  bool isSaving = false;
+  late final AuthService _authService;
   late AnimationController _animationController;
   late Animation<double> _fadeAnimation;
   late Animation<double> _scaleAnimation;
@@ -32,56 +38,92 @@ class _EditProfilePageState extends State<EditProfilePage> with SingleTickerProv
   @override
   void initState() {
     super.initState();
+    _authService = AuthService(
+      baseUrl: AppConfig.baseUrl,
+      fallbackBaseUrls: AppConfig.fallbackBaseUrls,
+    );
     _animationController = AnimationController(
       duration: const Duration(milliseconds: 800),
       vsync: this,
     )..forward();
-    _fadeAnimation = CurvedAnimation(parent: _animationController, curve: Curves.easeOut);
+    _fadeAnimation = CurvedAnimation(
+      parent: _animationController,
+      curve: Curves.easeOut,
+    );
     _scaleAnimation = Tween<double>(begin: 0.8, end: 1.0).animate(
       CurvedAnimation(parent: _animationController, curve: Curves.easeOutBack),
     );
 
-    nameController = TextEditingController(text: widget.data["name"]);
-    nimController = TextEditingController(text: widget.data["nim"]);
-    prodiController = TextEditingController(text: widget.data["prodi"]);
-    majorController = TextEditingController(text: widget.data["major"]);
-    campusController = TextEditingController(text: widget.data["campus"]);
-    emailController = TextEditingController(text: widget.data["email"]);
-    gender = widget.data["gender"] ?? "Female";
+    nameController = TextEditingController(
+      text: _initialValue(widget.data["name"]),
+    );
+    nimController = TextEditingController(
+      text: _initialValue(widget.data["nim"]),
+    );
+    prodiController = TextEditingController(
+      text: _initialValue(widget.data["prodi"]),
+    );
+    majorController = TextEditingController(
+      text: _initialValue(widget.data["major"]),
+    );
+    campusController = TextEditingController(
+      text: _initialValue(widget.data["campus"]),
+    );
+    emailController = TextEditingController(
+      text: _initialValue(widget.data["email"]),
+    );
+    gender = ["Male", "Female"].contains(widget.data["gender"])
+        ? widget.data["gender"]!
+        : "Female";
 
     loadImage();
   }
 
   @override
   void dispose() {
+    nameController.dispose();
+    nimController.dispose();
+    prodiController.dispose();
+    majorController.dispose();
+    campusController.dispose();
+    emailController.dispose();
     _animationController.dispose();
+    _authService.dispose();
     super.dispose();
   }
 
   ///LOAD FOTO DARI STORAGE
   Future<void> loadImage() async {
-  final prefs = await SharedPreferences.getInstance();
+    final prefs = await SharedPreferences.getInstance();
 
-  final email = prefs.getString("email") ?? "";
+    final email = prefs.getString("email") ?? "";
 
-  final localPath = prefs.getString("photo_local_$email");
-  final url = prefs.getString("photo_url_$email");
+    final localPath = prefs.getString("photo_local_$email");
+    final url = prefs.getString("photo_url_$email") ?? prefs.getString("photo");
 
-  if (localPath != null && localPath.isNotEmpty) {
-    setState(() {
-      imageFile = File(localPath);
-    });
-  } else if (url != null && url.isNotEmpty) {
-    setState(() {
-      photoPath = url;
-    });
-  } else {
-    setState(() {
-      imageFile = null;
-      photoPath = null;
-    });
+    if (!mounted) return;
+    if (localPath != null &&
+        localPath.isNotEmpty &&
+        File(localPath).existsSync()) {
+      setState(() {
+        imageFile = File(localPath);
+        photoPath = null;
+      });
+    } else if (url != null && url.isNotEmpty) {
+      setState(() {
+        imageFile = null;
+        photoPath = AppConfig.resolveImageUrl(
+          url,
+          apiBaseUrl: prefs.getString("api_base_url"),
+        );
+      });
+    } else {
+      setState(() {
+        imageFile = null;
+        photoPath = null;
+      });
+    }
   }
-}
 
   ///PICK IMAGE
   Future<void> pickImage() async {
@@ -96,48 +138,74 @@ class _EditProfilePageState extends State<EditProfilePage> with SingleTickerProv
 
   ///SAVE DATA + FOTO
   Future<void> saveData() async {
-  final prefs = await SharedPreferences.getInstance();
+    if (isSaving) return;
 
-  final email = prefs.getString("email") ?? "";
+    final name = nameController.text.trim();
+    final nim = nimController.text.trim();
+    final prodi = prodiController.text.trim();
+    final major = majorController.text.trim();
+    final campus = campusController.text.trim();
 
-  //data global (boleh tetap)
-  await prefs.setString("name", nameController.text);
-  await prefs.setString("email", email);
+    if ([name, nim, prodi, major, campus].any((value) => value.isEmpty)) {
+      _showSnackBar(
+        "Please complete all required profile fields",
+        Colors.orange,
+      );
+      return;
+    }
 
-  //data per akun
-  await prefs.setString("nim_$email", nimController.text);
-  await prefs.setString("prodi_$email", prodiController.text);
-  await prefs.setString("major_$email", majorController.text);
-  await prefs.setString("campus_$email", campusController.text);
-  await prefs.setString("gender_$email", gender);
+    setState(() => isSaving = true);
 
-  //photo tetap global (karena dari Google / upload)
-  final oldPath = prefs.getString("photo");
+    try {
+      await _authService.updateProfile(
+        name: name,
+        studentId: nim,
+        studyProgram: prodi,
+        major: major,
+        institutionName: campus,
+        gender: gender,
+        avatarPath: imageFile?.path,
+      );
 
-  if (imageFile != null) {
-    final email = prefs.getString("email") ?? "";
-    await prefs.setString("photo_local_$email", imageFile!.path);
-  } else if (oldPath != null) {
-    await prefs.setString("photo", oldPath);
+      if (!mounted) return;
+      _showSnackBar("Profile successfully updated", Colors.green);
+      Navigator.pop(context, true);
+    } on AuthException catch (e) {
+      if (!mounted) return;
+      _showSnackBar(e.message, Colors.red);
+    } catch (_) {
+      if (!mounted) return;
+      _showSnackBar("Profile update failed. Please try again.", Colors.red);
+    } finally {
+      if (mounted) setState(() => isSaving = false);
+    }
   }
 
-  ScaffoldMessenger.of(context).showSnackBar(
-    SnackBar(
-      content: const Row(
-        children: [
-          Icon(Icons.check_circle, color: Colors.white, size: 20),
-          SizedBox(width: 10),
-          Text("Profile successfully updated"),
-        ],
-      ),
-      backgroundColor: Colors.green,
-      behavior: SnackBarBehavior.floating,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-    ),
-  );
+  String _initialValue(String? value) {
+    final text = value?.trim() ?? "";
+    return text == "-" ? "" : text;
+  }
 
-  Navigator.pop(context, true);
-}
+  void _showSnackBar(String message, Color color) {
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Row(
+          children: [
+            Icon(
+              color == Colors.green ? Icons.check_circle : Icons.error_outline,
+              color: Colors.white,
+              size: 20,
+            ),
+            const SizedBox(width: 10),
+            Expanded(child: Text(message)),
+          ],
+        ),
+        backgroundColor: color,
+        behavior: SnackBarBehavior.floating,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+      ),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -167,7 +235,6 @@ class _EditProfilePageState extends State<EditProfilePage> with SingleTickerProv
           ),
           onPressed: () => Navigator.pop(context),
         ),
-     
       ),
       body: FadeTransition(
         opacity: _fadeAnimation,
@@ -202,14 +269,20 @@ class _EditProfilePageState extends State<EditProfilePage> with SingleTickerProv
                         ),
                         child: Padding(
                           padding: const EdgeInsets.all(4),
-                          child: CircleAvatar(
-                            radius: 65,
-                            backgroundImage: imageFile != null
-                            ? FileImage(imageFile!)
-                            : (photoPath != null
-                                ? NetworkImage(photoPath!)
-                                : const AssetImage('assets/images/profile.jpg') as ImageProvider),
-                          ),
+                          child: imageFile != null
+                              ? ClipOval(
+                                  child: Image.file(
+                                    imageFile!,
+                                    width: 130,
+                                    height: 130,
+                                    fit: BoxFit.cover,
+                                  ),
+                                )
+                              : ProfilePhoto(
+                                  photoPath: photoPath,
+                                  radius: 65,
+                                  initial: nameController.text,
+                                ),
                         ),
                       ),
                       Positioned(
@@ -233,10 +306,14 @@ class _EditProfilePageState extends State<EditProfilePage> with SingleTickerProv
                                 ),
                               ],
                             ),
-                            child: const Icon(Icons.camera_alt, size: 18, color: Colors.white),
+                            child: const Icon(
+                              Icons.camera_alt,
+                              size: 18,
+                              color: Colors.white,
+                            ),
                           ),
                         ),
-                      )
+                      ),
                     ],
                   ),
                 ),
@@ -267,10 +344,7 @@ class _EditProfilePageState extends State<EditProfilePage> with SingleTickerProv
                         gradient: LinearGradient(
                           begin: Alignment.topLeft,
                           end: Alignment.bottomRight,
-                          colors: [
-                            Color(0xFF0E0561),
-                            Color(0xFF1A0F7A),
-                          ],
+                          colors: [Color(0xFF0E0561), Color(0xFF1A0F7A)],
                         ),
                         borderRadius: BorderRadius.only(
                           topLeft: Radius.circular(28),
@@ -316,7 +390,7 @@ class _EditProfilePageState extends State<EditProfilePage> with SingleTickerProv
                         ],
                       ),
                     ),
-                    
+
                     /// Content
                     Padding(
                       padding: const EdgeInsets.all(20),
@@ -363,9 +437,10 @@ class _EditProfilePageState extends State<EditProfilePage> with SingleTickerProv
                             controller: emailController,
                             keyboardType: TextInputType.emailAddress,
                             color: Colors.red,
+                            readOnly: true,
                           ),
                           const SizedBox(height: 18),
-                          
+
                           /// Gender Dropdown
                           _buildGenderDropdown(),
                         ],
@@ -395,7 +470,7 @@ class _EditProfilePageState extends State<EditProfilePage> with SingleTickerProv
                   ],
                 ),
                 child: ElevatedButton(
-                  onPressed: saveData,
+                  onPressed: isSaving ? null : saveData,
                   style: ElevatedButton.styleFrom(
                     backgroundColor: Colors.transparent,
                     foregroundColor: Colors.white,
@@ -404,14 +479,14 @@ class _EditProfilePageState extends State<EditProfilePage> with SingleTickerProv
                       borderRadius: BorderRadius.circular(18),
                     ),
                   ),
-                  child: const Row(
+                  child: Row(
                     mainAxisAlignment: MainAxisAlignment.center,
                     children: [
-                      Icon(Icons.save, size: 22),
-                      SizedBox(width: 12),
+                      Icon(isSaving ? Icons.sync : Icons.save, size: 22),
+                      const SizedBox(width: 12),
                       Text(
-                        "Save Changes",
-                        style: TextStyle(
+                        isSaving ? "Saving..." : "Save Changes",
+                        style: const TextStyle(
                           fontWeight: FontWeight.bold,
                           fontSize: 16,
                         ),
@@ -435,6 +510,7 @@ class _EditProfilePageState extends State<EditProfilePage> with SingleTickerProv
     required TextEditingController controller,
     required Color color,
     TextInputType keyboardType = TextInputType.text,
+    bool readOnly = false,
   }) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -474,10 +550,14 @@ class _EditProfilePageState extends State<EditProfilePage> with SingleTickerProv
           child: TextField(
             controller: controller,
             keyboardType: keyboardType,
+            readOnly: readOnly,
             style: const TextStyle(fontSize: 14, color: Color(0xFF1A1A2E)),
             decoration: InputDecoration(
               border: InputBorder.none,
-              contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+              contentPadding: const EdgeInsets.symmetric(
+                horizontal: 16,
+                vertical: 14,
+              ),
               focusedBorder: OutlineInputBorder(
                 borderRadius: BorderRadius.circular(16),
                 borderSide: BorderSide(color: color, width: 1.5),
@@ -490,73 +570,77 @@ class _EditProfilePageState extends State<EditProfilePage> with SingleTickerProv
   }
 
   Widget _buildGenderDropdown() {
-  final List<String> genderItems = ["Male", "Female"];
+    final List<String> genderItems = ["Male", "Female"];
 
-  return Column(
-    crossAxisAlignment: CrossAxisAlignment.start,
-    children: [
-      Container(
-        padding: const EdgeInsets.symmetric(horizontal: 4),
-        child: Row(
-          children: [
-            Container(
-              padding: const EdgeInsets.all(4),
-              decoration: BoxDecoration(
-                color: Colors.pink.withOpacity(0.1),
-                borderRadius: BorderRadius.circular(8),
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 4),
+          child: Row(
+            children: [
+              Container(
+                padding: const EdgeInsets.all(4),
+                decoration: BoxDecoration(
+                  color: Colors.pink.withOpacity(0.1),
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: const Icon(
+                  Icons.person_outline,
+                  size: 14,
+                  color: Colors.pink,
+                ),
               ),
-              child: const Icon(Icons.person_outline, size: 14, color: Colors.pink),
-            ),
-            const SizedBox(width: 8),
-            const Text(
-              "Gender",
-              style: TextStyle(
-                fontSize: 12,
-                fontWeight: FontWeight.w600,
-                color: Colors.pink,
-                letterSpacing: 0.5,
+              const SizedBox(width: 8),
+              const Text(
+                "Gender",
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                  color: Colors.pink,
+                  letterSpacing: 0.5,
+                ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
-      ),
-      const SizedBox(height: 8),
-      Container(
-        decoration: BoxDecoration(
-          color: const Color(0xFFF8F9FF),
-          borderRadius: BorderRadius.circular(16),
-          border: Border.all(color: Colors.pink.withOpacity(0.2)),
+        const SizedBox(height: 8),
+        Container(
+          decoration: BoxDecoration(
+            color: const Color(0xFFF8F9FF),
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(color: Colors.pink.withOpacity(0.2)),
+          ),
+          padding: const EdgeInsets.symmetric(horizontal: 12),
+          child: DropdownButton<String>(
+            value: genderItems.contains(gender) ? gender : "Female",
+            isExpanded: true,
+            underline: const SizedBox(),
+            icon: const Icon(Icons.keyboard_arrow_down, color: Colors.pink),
+            dropdownColor: Colors.white,
+            items: genderItems.map((e) {
+              return DropdownMenuItem(
+                value: e,
+                child: Row(
+                  children: [
+                    Icon(
+                      e == "Male" ? Icons.male : Icons.female,
+                      color: e == "Male" ? Colors.blue : Colors.pink,
+                    ),
+                    const SizedBox(width: 10),
+                    Text(e),
+                  ],
+                ),
+              );
+            }).toList(),
+            onChanged: (value) {
+              setState(() {
+                gender = value!;
+              });
+            },
+          ),
         ),
-        padding: const EdgeInsets.symmetric(horizontal: 12),
-        child: DropdownButton<String>(
-          value: genderItems.contains(gender) ? gender : "Female",
-          isExpanded: true,
-          underline: const SizedBox(),
-          icon: const Icon(Icons.keyboard_arrow_down, color: Colors.pink),
-          dropdownColor: Colors.white,
-          items: genderItems.map((e) {
-            return DropdownMenuItem(
-              value: e,
-              child: Row(
-                children: [
-                  Icon(
-                    e == "Male" ? Icons.male : Icons.female,
-                    color: e == "Male" ? Colors.blue : Colors.pink,
-                  ),
-                  const SizedBox(width: 10),
-                  Text(e),
-                ],
-              ),
-            );
-          }).toList(),
-          onChanged: (value) {
-            setState(() {
-              gender = value!;
-            });
-          },
-        ),
-      ),
-    ],
-  );
-}
+      ],
+    );
+  }
 }

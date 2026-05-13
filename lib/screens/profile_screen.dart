@@ -1,6 +1,8 @@
-import 'dart:io';
+import 'package:absensi_mobile/config/app_config.dart';
+import 'package:absensi_mobile/services/auth_service.dart';
 import 'package:absensi_mobile/screens/login_screen.dart';
 import 'package:absensi_mobile/screens/reset_password_screen.dart';
+import 'package:absensi_mobile/widgets/profile_photo.dart';
 import 'package:flutter/material.dart';
 import 'package:absensi_mobile/screens/edit_profile_screen.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -14,8 +16,10 @@ class ProfilePage extends StatefulWidget {
   State<ProfilePage> createState() => _ProfilePageState();
 }
 
-class _ProfilePageState extends State<ProfilePage> with SingleTickerProviderStateMixin {
+class _ProfilePageState extends State<ProfilePage>
+    with SingleTickerProviderStateMixin {
   String? photoPath;
+  late final AuthService _authService;
 
   Map<String, String> profile = {
     "name": "No Name",
@@ -33,16 +37,23 @@ class _ProfilePageState extends State<ProfilePage> with SingleTickerProviderStat
   final ScrollController _scrollController = ScrollController();
   final GoogleSignIn _googleSignIn = GoogleSignIn();
 
-
   @override
   void initState() {
     super.initState();
+    _authService = AuthService(
+      baseUrl: AppConfig.baseUrl,
+      fallbackBaseUrls: AppConfig.fallbackBaseUrls,
+    );
     loadProfile();
+    syncProfileFromWeb();
     _animationController = AnimationController(
       duration: const Duration(milliseconds: 800),
       vsync: this,
     )..forward();
-    _fadeAnimation = CurvedAnimation(parent: _animationController, curve: Curves.easeOut);
+    _fadeAnimation = CurvedAnimation(
+      parent: _animationController,
+      curve: Curves.easeOut,
+    );
     _scaleAnimation = Tween<double>(begin: 0.8, end: 1.0).animate(
       CurvedAnimation(parent: _animationController, curve: Curves.easeOutBack),
     );
@@ -52,26 +63,43 @@ class _ProfilePageState extends State<ProfilePage> with SingleTickerProviderStat
   void dispose() {
     _animationController.dispose();
     _scrollController.dispose();
+    _authService.dispose();
     super.dispose();
   }
 
   Future<void> loadProfile() async {
-  final prefs = await SharedPreferences.getInstance();
-  final email = prefs.getString("email") ?? "";
+    final prefs = await SharedPreferences.getInstance();
+    final email = prefs.getString("email") ?? "";
+    final apiBaseUrl = prefs.getString("api_base_url");
+    final webPhoto =
+        prefs.getString("photo_url_$email") ??
+        prefs.getString("photo_local_$email") ??
+        prefs.getString("photo");
 
-  setState(() {
-    profile["name"] = prefs.getString("name") ?? "No Name";
-    profile["email"] = email;
+    if (!mounted) return;
+    setState(() {
+      profile["name"] = prefs.getString("name") ?? "No Name";
+      profile["email"] = email;
 
-    profile["major"] = prefs.getString("major_$email") ?? "-";
-    profile["campus"] = prefs.getString("campus_$email") ?? "-";
-    profile["prodi"] = prefs.getString("prodi_$email") ?? "-";
-    profile["nim"] = prefs.getString("nim_$email") ?? "-";
-    profile["gender"] = prefs.getString("gender_$email") ?? "-";
+      profile["major"] = prefs.getString("major_$email") ?? "-";
+      profile["campus"] = prefs.getString("campus_$email") ?? "-";
+      profile["prodi"] = prefs.getString("prodi_$email") ?? "-";
+      profile["nim"] = prefs.getString("nim_$email") ?? "-";
+      profile["gender"] = prefs.getString("gender_$email") ?? "-";
 
-    photoPath = prefs.getString("photo");
-  });
-}
+      photoPath = AppConfig.resolveImageUrl(webPhoto, apiBaseUrl: apiBaseUrl);
+    });
+  }
+
+  Future<void> syncProfileFromWeb() async {
+    try {
+      await _authService.refreshSession();
+    } catch (_) {
+      return;
+    }
+    if (!mounted) return;
+    await loadProfile();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -139,13 +167,10 @@ class _ProfilePageState extends State<ProfilePage> with SingleTickerProviderStat
                         ),
                         child: Stack(
                           children: [
-                            CircleAvatar(
+                            ProfilePhoto(
                               radius: 70,
-                              backgroundImage: photoPath != null
-                              ? (photoPath!.startsWith('http')
-                                  ? NetworkImage(photoPath!)
-                                  : FileImage(File(photoPath!)) as ImageProvider)
-                              : const AssetImage('assets/images/profile.jpg'),
+                              photoPath: photoPath,
+                              initial: profile["name"],
                             ),
                             Positioned(
                               bottom: 0,
@@ -155,9 +180,16 @@ class _ProfilePageState extends State<ProfilePage> with SingleTickerProviderStat
                                 decoration: BoxDecoration(
                                   color: Colors.green,
                                   shape: BoxShape.circle,
-                                  border: Border.all(color: Colors.white, width: 2),
+                                  border: Border.all(
+                                    color: Colors.white,
+                                    width: 2,
+                                  ),
                                 ),
-                                child: const Icon(Icons.check, size: 12, color: Colors.white),
+                                child: const Icon(
+                                  Icons.check,
+                                  size: 12,
+                                  color: Colors.white,
+                                ),
                               ),
                             ),
                           ],
@@ -181,7 +213,10 @@ class _ProfilePageState extends State<ProfilePage> with SingleTickerProviderStat
 
                     /// NIM
                     Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 16,
+                        vertical: 6,
+                      ),
                       decoration: BoxDecoration(
                         color: const Color(0xFF0E0561).withOpacity(0.1),
                         borderRadius: BorderRadius.circular(20),
@@ -200,7 +235,10 @@ class _ProfilePageState extends State<ProfilePage> with SingleTickerProviderStat
 
                     /// Prodi
                     Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 16,
+                        vertical: 6,
+                      ),
                       decoration: BoxDecoration(
                         color: Colors.blue.withOpacity(0.1),
                         borderRadius: BorderRadius.circular(20),
@@ -287,12 +325,12 @@ class _ProfilePageState extends State<ProfilePage> with SingleTickerProviderStat
 
                             if (result == true) {
                               WidgetsBinding.instance.addPostFrameCallback((_) {
-                              _scrollController.animateTo(
-                                0,
-                                duration: const Duration(milliseconds: 500),
-                                curve: Curves.easeInOut,
-                              );
-                            });
+                                _scrollController.animateTo(
+                                  0,
+                                  duration: const Duration(milliseconds: 500),
+                                  curve: Curves.easeInOut,
+                                );
+                              });
                             }
                           },
                         ),
@@ -319,7 +357,8 @@ class _ProfilePageState extends State<ProfilePage> with SingleTickerProviderStat
                     );
 
                     if (result == true) {
-                      await loadProfile(); // reload dari SharedPreferences
+                      await syncProfileFromWeb();
+                      await loadProfile();
 
                       _scrollController.animateTo(
                         0,
@@ -381,10 +420,7 @@ class _ProfilePageState extends State<ProfilePage> with SingleTickerProviderStat
             const SizedBox(height: 20),
             const Text(
               "Logout",
-              style: TextStyle(
-                fontWeight: FontWeight.bold,
-                fontSize: 22,
-              ),
+              style: TextStyle(fontWeight: FontWeight.bold, fontSize: 22),
             ),
             const SizedBox(height: 8),
             const Text(
@@ -412,13 +448,20 @@ class _ProfilePageState extends State<ProfilePage> with SingleTickerProviderStat
                     onPressed: () async {
                       final prefs = await SharedPreferences.getInstance();
 
-                      // 🔥 hapus HANYA data login (jangan semua)
+                      //hapus HANYA data login
                       await prefs.remove("name");
                       await prefs.remove("email");
                       await prefs.remove("photo");
-                      
+                      await prefs.remove("token");
+                      await prefs.remove("auth_token");
+                      await prefs.remove("user_id");
+                      await prefs.remove("initial");
+                      await prefs.remove("role");
+                      await prefs.remove("is_active");
+                      await prefs.remove("phone");
+                      await prefs.remove("username");
 
-                      // 🔥 logout google (yang benar)
+                      //logout google
                       await _googleSignIn.signOut();
 
                       // logout firebase
@@ -516,9 +559,7 @@ class _ProfilePageState extends State<ProfilePage> with SingleTickerProviderStat
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
         decoration: BoxDecoration(
-          border: Border(
-            top: BorderSide(color: Colors.grey.shade100),
-          ),
+          border: Border(top: BorderSide(color: Colors.grey.shade100)),
         ),
         child: Row(
           children: [
@@ -546,10 +587,7 @@ class _ProfilePageState extends State<ProfilePage> with SingleTickerProviderStat
                   const SizedBox(height: 2),
                   Text(
                     subtitle,
-                    style: TextStyle(
-                      fontSize: 12,
-                      color: Colors.grey.shade500,
-                    ),
+                    style: TextStyle(fontSize: 12, color: Colors.grey.shade500),
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                   ),

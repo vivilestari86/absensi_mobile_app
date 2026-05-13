@@ -1,11 +1,12 @@
-import 'package:flutter/material.dart';
-import 'package:intl/intl.dart';
-import 'package:geolocator/geolocator.dart';
-import 'package:geocoding/geocoding.dart';
-import 'permit_screen.dart';
+import 'package:absensi_mobile/config/app_config.dart';
 import 'package:absensi_mobile/screens/attendance_popup.dart';
-import 'package:shared_preferences/shared_preferences.dart';
-import 'dart:convert';
+import 'package:absensi_mobile/services/attendance_location_service.dart';
+import 'package:absensi_mobile/services/dashboard_service.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:intl/intl.dart';
+
+import 'permit_screen.dart';
 
 class MonthlyAbsenceScreen extends StatefulWidget {
   const MonthlyAbsenceScreen({super.key});
@@ -14,163 +15,75 @@ class MonthlyAbsenceScreen extends StatefulWidget {
   State<MonthlyAbsenceScreen> createState() => _MonthlyAbsenceScreenState();
 }
 
-class _MonthlyAbsenceScreenState extends State<MonthlyAbsenceScreen> with SingleTickerProviderStateMixin {
+class _MonthlyAbsenceScreenState extends State<MonthlyAbsenceScreen>
+    with SingleTickerProviderStateMixin {
   DateTime selectedDate = DateTime.now();
-  String? checkInTime;
-  String? checkOutTime;
+  MonthlyAttendanceData? monthlyData;
+  bool isLoading = true;
+  bool isAttendanceLoading = false;
+  bool isExporting = false;
 
-  Map<String, dynamic> monthlyData = {};
-  
+  static const MethodChannel _downloadsChannel = MethodChannel(
+    'absensi_mobile/downloads',
+  );
+
+  late final DashboardService _dashboardService;
   late AnimationController _animationController;
   late Animation<double> _fadeAnimation;
-  late Animation<double> _scaleAnimation;
 
   @override
   void initState() {
     super.initState();
+    _dashboardService = DashboardService(
+      baseUrl: AppConfig.baseUrl,
+      fallbackBaseUrls: AppConfig.fallbackBaseUrls,
+    );
     loadMonthlyData();
     _animationController = AnimationController(
       duration: const Duration(milliseconds: 800),
       vsync: this,
     )..forward();
-    _fadeAnimation = CurvedAnimation(parent: _animationController, curve: Curves.easeOut);
-    _scaleAnimation = Tween<double>(begin: 0.9, end: 1.0).animate(
-      CurvedAnimation(parent: _animationController, curve: Curves.easeOutBack),
+    _fadeAnimation = CurvedAnimation(
+      parent: _animationController,
+      curve: Curves.easeOut,
     );
   }
 
   @override
   void dispose() {
     _animationController.dispose();
+    _dashboardService.dispose();
     super.dispose();
   }
 
-  /// 🔥 LOAD DATA
-  Future<void> loadMonthlyData() async {
-    final prefs = await SharedPreferences.getInstance();
-    final data = prefs.getString("monthly_data");
+  Future<void> loadMonthlyData({bool showError = false}) async {
+    if (mounted) setState(() => isLoading = true);
 
-    if (data != null) {
-      monthlyData = jsonDecode(data);
-    }
+    try {
+      final data = await _dashboardService.fetchMonthlyAttendance(
+        month: selectedDate.month,
+        year: selectedDate.year,
+      );
 
-    setState(() {});
-  }
-
-  /// 🔥 SIMPAN STATUS
-  Future<void> saveMonthlyStatus(String status) async {
-    final prefs = await SharedPreferences.getInstance();
-
-    String today = DateFormat('yyyy-MM-dd').format(DateTime.now());
-
-    monthlyData[today] = status;
-
-    await prefs.setString("monthly_data", jsonEncode(monthlyData));
-    setState(() {});
-  }
-
-  /// 🔥 AUTO ABSENT JAM 16:00
-  Future<void> checkAutoAbsent() async {
-    final now = DateTime.now();
-
-    if (now.hour >= 16) {
-      String today = DateFormat('yyyy-MM-dd').format(now);
-
-      if (!monthlyData.containsKey(today)) {
-        await saveMonthlyStatus("absent");
+      if (!mounted) return;
+      setState(() {
+        monthlyData = data;
+        isLoading = false;
+      });
+    } on DashboardException catch (e) {
+      if (!mounted) return;
+      setState(() => isLoading = false);
+      if (showError) {
+        _showError(e.message);
       }
     }
   }
 
-  /// 📍 LOCATION
-  Future<Map<String, String>> getCurrentLocation() async {
-    LocationPermission permission = await Geolocator.requestPermission();
-
-    Position position = await Geolocator.getCurrentPosition(
-      desiredAccuracy: LocationAccuracy.high,
-    );
-
-    List<Placemark> placemarks = await placemarkFromCoordinates(
-      position.latitude,
-      position.longitude,
-    );
-
-    Placemark place = placemarks[0];
-
-    return {
-      "lat": position.latitude.toString(),
-      "lng": position.longitude.toString(),
-      "address":
-          "${place.street}, ${place.locality}, ${place.administrativeArea}",
-    };
-  }
-
-  /// 🔥 CHECK IN
-  void showCheckInSuccess(BuildContext context) async {
-    final time = DateFormat('hh:mm a').format(DateTime.now());
-    
-    setState(() {
-      checkInTime = time;
-    });
-
-    await saveMonthlyStatus("present");
-
-
-    AttendancePopup.show(
-    context,
-    text: "You have Checked-In at $time",
-    color: Colors.green,
-    icon: Icons.check,
-    location: null,
-  );
-
-    final location = await getCurrentLocation();
-
-    Navigator.pop(context);
-
-    AttendancePopup.show(
-      context,
-      text: "You have Checked-In at $time",
-      color: Colors.green,
-      icon: Icons.check,
-      location: location,
-    );
-  }
-
-  /// 🔥 CHECK OUT
-  void showCheckOutSuccess(BuildContext context) async {
-    final time = DateFormat('hh:mm a').format(DateTime.now());
-
-    setState(() {
-      checkOutTime = time;
-    });
-
-    AttendancePopup.show(
-    context,
-    text: "You have Checked-Out at $time",
-    color: Colors.green,
-    icon: Icons.check,
-    location: null,
-  );
-
-  final location = await getCurrentLocation();
-
-  Navigator.pop(context);
-
-  AttendancePopup.show(
-    context,
-    text: "You have Checked-Out at $time",
-    color: Colors.green,
-    icon: Icons.check,
-    location: location,
-  );
-  }
-
-  /// 🔄 PINDAH BULAN
-  void changeMonth(int value) {
+  Future<void> changeMonth(int value) async {
     setState(() {
       selectedDate = DateTime(selectedDate.year, selectedDate.month + value);
     });
+    await loadMonthlyData(showError: true);
   }
 
   String getMonthYear() {
@@ -188,10 +101,14 @@ class _MonthlyAbsenceScreenState extends State<MonthlyAbsenceScreen> with Single
     return firstDay.weekday % 7;
   }
 
-  /// 🔥 WARNA STATUS
-  Color? getStatusColor(String date) {
-    final status = monthlyData[date];
+  Map<int, MonthlyAttendanceDay> get calendarDaysByDay {
+    return {
+      for (final day in monthlyData?.days ?? <MonthlyAttendanceDay>[])
+        day.day: day,
+    };
+  }
 
+  Color? getStatusColor(String? status) {
     if (status == "present") return Colors.green;
     if (status == "permit") return Colors.orange;
     if (status == "absent") return Colors.red;
@@ -199,11 +116,150 @@ class _MonthlyAbsenceScreenState extends State<MonthlyAbsenceScreen> with Single
     return null;
   }
 
+  Future<Map<String, String>> getCurrentLocation() async {
+    return AttendanceLocationService.getCurrentLocation();
+  }
+
+  Future<Map<String, String>?> tryGetQuickLocation() async {
+    return AttendanceLocationService.tryGetQuickLocation();
+  }
+
+  void _showError(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(message),
+        backgroundColor: Colors.red.shade400,
+        behavior: SnackBarBehavior.floating,
+      ),
+    );
+  }
+
+  Future<void> showCheckInSuccess(BuildContext context) async {
+    if (monthlyData?.canCheckIn != true || isAttendanceLoading) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: const Text(
+            "Check-in tidak tersedia. Hari ini sudah ada attendance atau permit.",
+          ),
+          backgroundColor: Colors.orange.shade400,
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+      return;
+    }
+
+    setState(() => isAttendanceLoading = true);
+    final location = await tryGetQuickLocation();
+
+    try {
+      await _dashboardService.checkIn(
+        latitude: double.tryParse(location?["lat"] ?? ""),
+        longitude: double.tryParse(location?["lng"] ?? ""),
+      );
+
+      if (!mounted || !context.mounted) return;
+      final time = DateFormat('HH:mm').format(DateTime.now());
+      setState(() => isAttendanceLoading = false);
+      AttendancePopup.show(
+        context,
+        text: "You have Checked-In at $time",
+        color: Colors.green,
+        icon: Icons.check,
+        location: location,
+      );
+
+      await loadMonthlyData();
+    } on DashboardException catch (e) {
+      _showError(e.message);
+      await loadMonthlyData();
+    } finally {
+      if (mounted) setState(() => isAttendanceLoading = false);
+    }
+  }
+
+  Future<void> showCheckOutSuccess(BuildContext context) async {
+    if (monthlyData?.canCheckOut != true || isAttendanceLoading) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: const Text("Check-out bisa dilakukan setelah check-in."),
+          backgroundColor: Colors.orange.shade400,
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+      return;
+    }
+
+    setState(() => isAttendanceLoading = true);
+    final location = await tryGetQuickLocation();
+
+    try {
+      await _dashboardService.checkOut(
+        latitude: double.tryParse(location?["lat"] ?? ""),
+        longitude: double.tryParse(location?["lng"] ?? ""),
+      );
+
+      if (!mounted || !context.mounted) return;
+      final time = DateFormat('HH:mm').format(DateTime.now());
+      setState(() => isAttendanceLoading = false);
+      AttendancePopup.show(
+        context,
+        text: "You have Checked-Out at $time",
+        color: Colors.green,
+        icon: Icons.check,
+        location: location,
+      );
+
+      await loadMonthlyData();
+    } on DashboardException catch (e) {
+      _showError(e.message);
+      await loadMonthlyData();
+    } finally {
+      if (mounted) setState(() => isAttendanceLoading = false);
+    }
+  }
+
+  Future<void> exportPdf() async {
+    if (isExporting) return;
+
+    setState(() => isExporting = true);
+    try {
+      final export = await _dashboardService.fetchMonthlyExport(
+        month: selectedDate.month,
+        year: selectedDate.year,
+      );
+      final savedPath = await _downloadsChannel.invokeMethod<String>(
+        'saveAndOpenPdf',
+        {'filename': export.filename, 'bytes': export.bytes},
+      );
+
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            savedPath == null || savedPath.isEmpty
+                ? "PDF berhasil diunduh: ${export.filename}"
+                : "PDF berhasil diunduh: $savedPath",
+          ),
+          backgroundColor: const Color(0xFF0E0561),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+    } on DashboardException catch (e) {
+      _showError(e.message);
+    } on PlatformException catch (e) {
+      _showError(e.message ?? "PDF gagal disimpan.");
+    } catch (_) {
+      _showError("PDF gagal disimpan.");
+    } finally {
+      if (mounted) setState(() => isExporting = false);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final today = DateTime.now();
-
-    checkAutoAbsent();
+    final daysByDay = calendarDaysByDay;
 
     return Scaffold(
       backgroundColor: const Color(0xFFF8F9FF),
@@ -234,336 +290,389 @@ class _MonthlyAbsenceScreenState extends State<MonthlyAbsenceScreen> with Single
       ),
       body: FadeTransition(
         opacity: _fadeAnimation,
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.all(16),
-          child: Column(
-            children: [
-              /// Header Stats Card
-              Container(
-                margin: const EdgeInsets.only(bottom: 20),
-                padding: const EdgeInsets.all(16),
-                decoration: BoxDecoration(
-                  gradient: const LinearGradient(
-                    begin: Alignment.topLeft,
-                    end: Alignment.bottomRight,
-                    colors: [
-                      Color(0xFF0E0561),
-                      Color(0xFF1A0F7A),
-                      Color(0xFF3225A2),
+        child: RefreshIndicator(
+          onRefresh: () => loadMonthlyData(showError: true),
+          child: SingleChildScrollView(
+            physics: const AlwaysScrollableScrollPhysics(),
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              children: [
+                /// Header Stats Card
+                Container(
+                  margin: const EdgeInsets.only(bottom: 12),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 16,
+                    vertical: 12,
+                  ),
+                  decoration: BoxDecoration(
+                    gradient: const LinearGradient(
+                      begin: Alignment.topLeft,
+                      end: Alignment.bottomRight,
+                      colors: [
+                        Color(0xFF0E0561),
+                        Color(0xFF1A0F7A),
+                        Color(0xFF3225A2),
+                      ],
+                    ),
+                    borderRadius: BorderRadius.circular(24),
+                    boxShadow: [
+                      BoxShadow(
+                        color: const Color(0xFF0E0561).withOpacity(0.3),
+                        blurRadius: 20,
+                        offset: const Offset(0, 8),
+                      ),
                     ],
                   ),
-                  borderRadius: BorderRadius.circular(24),
-                  boxShadow: [
-                    BoxShadow(
-                      color: const Color(0xFF0E0561).withOpacity(0.3),
-                      blurRadius: 20,
-                      offset: const Offset(0, 8),
-                    ),
-                  ],
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceAround,
+                    children: [
+                      _buildStatItem(
+                        "Present",
+                        (monthlyData?.present ?? 0).toString(),
+                        Colors.green,
+                      ),
+                      Container(
+                        width: 1,
+                        height: 34,
+                        color: Colors.white.withOpacity(0.2),
+                      ),
+                      _buildStatItem(
+                        "Permit",
+                        (monthlyData?.permit ?? 0).toString(),
+                        Colors.orange,
+                      ),
+                      Container(
+                        width: 1,
+                        height: 34,
+                        color: Colors.white.withOpacity(0.2),
+                      ),
+                      _buildStatItem(
+                        "Absent",
+                        (monthlyData?.absent ?? 0).toString(),
+                        Colors.red,
+                      ),
+                    ],
+                  ),
                 ),
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceAround,
-                  children: [
-                    _buildStatItem(
-                      "Present",
-                      monthlyData.values.where((v) => v == 'present').length.toString(),
-                      Colors.green,
-                    ),
-                    Container(
-                      width: 1,
-                      height: 40,
-                      color: Colors.white.withOpacity(0.2),
-                    ),
-                    _buildStatItem(
-                      "Permit",
-                      monthlyData.values.where((v) => v == 'permit').length.toString(),
-                      Colors.orange,
-                    ),
-                    Container(
-                      width: 1,
-                      height: 40,
-                      color: Colors.white.withOpacity(0.2),
-                    ),
-                    _buildStatItem(
-                      "Absent",
-                      monthlyData.values.where((v) => v == 'absent').length.toString(),
-                      Colors.red,
-                    ),
-                  ],
-                ),
-              ),
 
-              /// 📅 CALENDAR CARD
-              Container(
-                decoration: BoxDecoration(
-                  color: Colors.white,
-                  borderRadius: BorderRadius.circular(24),
-                  boxShadow: [
-                    BoxShadow(
-                      color: Colors.black.withOpacity(0.04),
-                      blurRadius: 15,
-                      offset: const Offset(0, 5),
-                    ),
-                  ],
-                ),
-                child: Column(
-                  children: [
-                    /// Calendar Header
-                    Container(
-                      padding: const EdgeInsets.all(16),
-                      decoration: const BoxDecoration(
-                        color: Color(0xFFF8F9FF),
-                        borderRadius: BorderRadius.only(
-                          topLeft: Radius.circular(24),
-                          topRight: Radius.circular(24),
+                ///CALENDAR CARD
+                Container(
+                  decoration: BoxDecoration(
+                    color: Colors.white,
+                    borderRadius: BorderRadius.circular(22),
+                    border: Border.all(color: const Color(0xFFE8ECF5)),
+                    boxShadow: [
+                      BoxShadow(
+                        color: const Color(0xFF0E0561).withOpacity(0.06),
+                        blurRadius: 18,
+                        offset: const Offset(0, 8),
+                      ),
+                    ],
+                  ),
+                  child: Column(
+                    children: [
+                      /// Calendar Header
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 16,
+                          vertical: 10,
+                        ),
+                        decoration: const BoxDecoration(
+                          color: Color(0xFFF8F9FF),
+                          borderRadius: BorderRadius.only(
+                            topLeft: Radius.circular(22),
+                            topRight: Radius.circular(22),
+                          ),
+                        ),
+                        child: Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            _buildNavButton(
+                              icon: Icons.chevron_left,
+                              onTap: () => changeMonth(-1),
+                            ),
+                            Column(
+                              children: [
+                                Container(
+                                  padding: const EdgeInsets.all(8),
+                                  decoration: BoxDecoration(
+                                    color: const Color(
+                                      0xFF0E0561,
+                                    ).withOpacity(0.08),
+                                    borderRadius: BorderRadius.circular(12),
+                                  ),
+                                  child: const Icon(
+                                    Icons.calendar_month,
+                                    size: 20,
+                                    color: Color(0xFF0E0561),
+                                  ),
+                                ),
+                                const SizedBox(height: 4),
+                                Text(
+                                  getMonthYear(),
+                                  style: const TextStyle(
+                                    fontWeight: FontWeight.bold,
+                                    fontSize: 16,
+                                    color: Color(0xFF0E0561),
+                                  ),
+                                ),
+                              ],
+                            ),
+                            _buildNavButton(
+                              icon: Icons.chevron_right,
+                              onTap: () => changeMonth(1),
+                            ),
+                          ],
                         ),
                       ),
-                      child: Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                        children: [
-                          _buildNavButton(
-                            icon: Icons.chevron_left,
-                            onTap: () => changeMonth(-1),
-                          ),
-                          Column(
-                            children: [
-                              const Icon(
-                                Icons.calendar_month,
-                                size: 24,
-                                color: Color(0xFF0E0561),
-                              ),
-                              const SizedBox(height: 4),
-                              Text(
-                                getMonthYear(),
-                                style: const TextStyle(
-                                  fontWeight: FontWeight.bold,
-                                  fontSize: 18,
-                                  color: Color(0xFF0E0561),
-                                ),
-                              ),
-                            ],
-                          ),
-                          _buildNavButton(
-                            icon: Icons.chevron_right,
-                            onTap: () => changeMonth(1),
-                          ),
-                        ],
-                      ),
-                    ),
 
-                    /// Day Headers
-                    Padding(
-                      padding: const EdgeInsets.all(16),
-                      child: Column(
-                        children: [
-                          Row(
-                            mainAxisAlignment: MainAxisAlignment.spaceAround,
-                            children: ['S', 'M', 'T', 'W', 'T', 'F', 'S']
-                                .map((day) => Expanded(
+                      /// Day Headers
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(12, 12, 12, 12),
+                        child: Column(
+                          children: [
+                            Row(
+                              mainAxisAlignment: MainAxisAlignment.spaceAround,
+                              children: ['S', 'M', 'T', 'W', 'T', 'F', 'S']
+                                  .map(
+                                    (day) => Expanded(
                                       child: Container(
-                                        padding: const EdgeInsets.symmetric(vertical: 8),
+                                        padding: const EdgeInsets.symmetric(
+                                          vertical: 6,
+                                        ),
+                                        margin: const EdgeInsets.symmetric(
+                                          horizontal: 2,
+                                        ),
                                         decoration: BoxDecoration(
-                                          color: const Color(0xFF0E0561).withOpacity(0.05),
-                                          borderRadius: BorderRadius.circular(10),
+                                          color: const Color(
+                                            0xFF0E0561,
+                                          ).withOpacity(0.05),
+                                          borderRadius: BorderRadius.circular(
+                                            12,
+                                          ),
                                         ),
                                         child: Text(
                                           day,
                                           textAlign: TextAlign.center,
-                                          style: TextStyle(
-                                            color: const Color(0xFF0E0561),
+                                          style: const TextStyle(
+                                            color: Color(0xFF0E0561),
                                             fontWeight: FontWeight.bold,
                                             fontSize: 13,
                                           ),
                                         ),
                                       ),
-                                    ))
-                                .toList(),
-                          ),
-                          
-                          const SizedBox(height: 16),
-                          
-                          /// Calendar Grid
-                          GridView.builder(
-                            shrinkWrap: true,
-                            physics: const NeverScrollableScrollPhysics(),
-                            itemCount: getDaysInMonth() + getStartDay(),
-                            gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-                              crossAxisCount: 7,
-                              crossAxisSpacing: 8,
-                              mainAxisSpacing: 8,
-                              childAspectRatio: 1.1,
+                                    ),
+                                  )
+                                  .toList(),
                             ),
-                            itemBuilder: (context, index) {
-                              if (index < getStartDay()) {
-                                return Container();
-                              }
 
-                              final day = index - getStartDay() + 1;
-                              final date = DateFormat('yyyy-MM-dd').format(
-                                DateTime(selectedDate.year, selectedDate.month, day),
-                              );
-                              final statusColor = getStatusColor(date);
-                              final isToday = day == today.day &&
-                                  selectedDate.month == today.month &&
-                                  selectedDate.year == today.year;
+                            const SizedBox(height: 10),
 
-                              return AnimatedContainer(
-                                duration: const Duration(milliseconds: 200),
-                                decoration: BoxDecoration(
-                                  gradient: statusColor != null
-                                      ? LinearGradient(
-                                          begin: Alignment.topLeft,
-                                          end: Alignment.bottomRight,
-                                          colors: [
-                                            statusColor.withOpacity(0.15),
-                                            statusColor.withOpacity(0.05),
-                                          ],
-                                        )
-                                      : null,
-                                  color: isToday
-                                      ? const Color(0xFF0E0561).withOpacity(0.1)
-                                      : Colors.grey.shade50,
-                                  borderRadius: BorderRadius.circular(12),
-                                  border: Border.all(
-                                    color: isToday
-                                        ? const Color(0xFF0E0561)
-                                        : (statusColor ?? Colors.grey.shade200),
-                                    width: isToday ? 2 : 1,
-                                  ),
+                            if (isLoading && monthlyData == null)
+                              const Padding(
+                                padding: EdgeInsets.symmetric(vertical: 36),
+                                child: CircularProgressIndicator(
+                                  color: Color(0xFF0E0561),
                                 ),
-                                child: Stack(
-                                  children: [
-                                    Center(
-                                      child: Text(
-                                        "$day",
-                                        style: TextStyle(
-                                          color: isToday
-                                              ? const Color(0xFF0E0561)
-                                              : (statusColor ?? Colors.grey.shade700),
-                                          fontWeight: isToday || statusColor != null
-                                              ? FontWeight.bold
-                                              : FontWeight.normal,
-                                          fontSize: 14,
-                                        ),
+                              )
+                            else
+                              GridView.builder(
+                                shrinkWrap: true,
+                                physics: const NeverScrollableScrollPhysics(),
+                                itemCount: getDaysInMonth() + getStartDay(),
+                                gridDelegate:
+                                    const SliverGridDelegateWithFixedCrossAxisCount(
+                                      crossAxisCount: 7,
+                                      crossAxisSpacing: 6,
+                                      mainAxisSpacing: 7,
+                                      childAspectRatio: 1.05,
+                                    ),
+                                itemBuilder: (context, index) {
+                                  if (index < getStartDay()) {
+                                    return const SizedBox.shrink();
+                                  }
+
+                                  final day = index - getStartDay() + 1;
+                                  final calendarDay = daysByDay[day];
+                                  final statusColor = getStatusColor(
+                                    calendarDay?.permitMarker ??
+                                        calendarDay?.status,
+                                  );
+                                  final isToday =
+                                      calendarDay?.isToday ??
+                                      (day == today.day &&
+                                          selectedDate.month == today.month &&
+                                          selectedDate.year == today.year);
+                                  return AnimatedContainer(
+                                    duration: const Duration(milliseconds: 200),
+                                    decoration: BoxDecoration(
+                                      color: isToday
+                                          ? const Color(
+                                              0xFF0E0561,
+                                            ).withOpacity(0.1)
+                                          : statusColor != null
+                                          ? statusColor.withOpacity(0.06)
+                                          : Colors.white,
+                                      borderRadius: BorderRadius.circular(14),
+                                      border: Border.all(
+                                        color: isToday
+                                            ? const Color(0xFF0E0561)
+                                            : statusColor != null
+                                            ? statusColor.withOpacity(0.35)
+                                            : Colors.grey.shade200,
+                                        width: isToday ? 1.6 : 1,
                                       ),
                                     ),
-                                    if (statusColor != null)
-                                      Positioned(
-                                        bottom: 6,
-                                        left: 0,
-                                        right: 0,
-                                        child: Center(
-                                          child: Container(
-                                            width: 6,
-                                            height: 6,
-                                            decoration: BoxDecoration(
-                                              color: statusColor,
-                                              shape: BoxShape.circle,
+                                    child: Stack(
+                                      children: [
+                                        Center(
+                                          child: Text(
+                                            "$day",
+                                            style: TextStyle(
+                                              color: isToday
+                                                  ? const Color(0xFF0E0561)
+                                                  : const Color(0xFF2F3443),
+                                              fontWeight:
+                                                  isToday || statusColor != null
+                                                  ? FontWeight.bold
+                                                  : FontWeight.normal,
+                                              fontSize: 14,
                                             ),
                                           ),
                                         ),
-                                      ),
-                                  ],
-                                ),
-                              );
-                            },
-                          ),
-                          
-                          const SizedBox(height: 16),
-                          
-                          /// Legend
-                          Container(
-                            padding: const EdgeInsets.all(15),
-                            decoration: BoxDecoration(
-                              color: const Color(0xFFF8F9FF),
-                              borderRadius: BorderRadius.circular(16),
+                                        if (statusColor != null)
+                                          Positioned(
+                                            bottom: 4,
+                                            left: 0,
+                                            right: 0,
+                                            child: Center(
+                                              child: Container(
+                                                width: 6,
+                                                height: 6,
+                                                decoration: BoxDecoration(
+                                                  color: statusColor,
+                                                  shape: BoxShape.circle,
+                                                ),
+                                              ),
+                                            ),
+                                          ),
+                                      ],
+                                    ),
+                                  );
+                                },
+                              ),
+
+                            const SizedBox(height: 10),
+
+                            /// Legend
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 12,
+                                vertical: 10,
+                              ),
+                              decoration: BoxDecoration(
+                                color: const Color(0xFFF8F9FF),
+                                borderRadius: BorderRadius.circular(16),
+                              ),
+                              child: Row(
+                                mainAxisAlignment:
+                                    MainAxisAlignment.spaceEvenly,
+                                children: [
+                                  _buildLegendItem(Colors.green, "Present"),
+                                  _buildLegendItem(Colors.orange, "Permit"),
+                                  _buildLegendItem(Colors.red, "Absent"),
+                                ],
+                              ),
                             ),
-                            child: Row(
-                              mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-                              children: [
-                                _buildLegendItem(Colors.green, "Present"),
-                                _buildLegendItem(Colors.orange, "Permit"),
-                                _buildLegendItem(Colors.red, "Absent"),
-                              ],
-                            ),
-                          ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+
+                const SizedBox(height: 12),
+
+                Row(
+                  children: [
+                    Expanded(
+                      child: _buildActionButton(
+                        icon: Icons.login,
+                        label: "Check-In",
+                        color: const Color(0xFF4FACFE),
+                        gradientColors: const [
+                          Color(0xFF4FACFE),
+                          Color(0xFF00F2FE),
                         ],
+                        enabled: !isAttendanceLoading,
+                        pill: true,
+                        onPressed: () => showCheckInSuccess(context),
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: _buildActionButton(
+                        icon: Icons.logout,
+                        label: "Check-Out",
+                        color: const Color(0xFFFF5F6D),
+                        gradientColors: const [
+                          Color(0xFFFF5F6D),
+                          Color(0xFFFFC371),
+                        ],
+                        enabled: !isAttendanceLoading,
+                        pill: true,
+                        onPressed: () => showCheckOutSuccess(context),
                       ),
                     ),
                   ],
                 ),
-              ),
 
-              const SizedBox(height: 20),
+                const SizedBox(height: 12),
 
-              /// Action Buttons
-              Row(
-                children: [
-                  Expanded(
-                    child: _buildActionButton(
-                      icon: Icons.login_rounded,
-                      label: "Check In",
-                      color: Colors.blue,
-                      gradientColors: [Colors.blue.shade400, Colors.blue.shade600],
-                      onPressed: () => showCheckInSuccess(context),
+                Row(
+                  children: [
+                    Expanded(
+                      child: _buildActionButton(
+                        icon: Icons.description,
+                        label: "Permit",
+                        color: const Color(0xFFF7971E),
+                        gradientColors: const [
+                          Color(0xFFF7971E),
+                          Color(0xFFFFD200),
+                        ],
+                        onPressed: () async {
+                          final result = await Navigator.push(
+                            context,
+                            MaterialPageRoute(
+                              builder: (_) => const PermitScreen(),
+                            ),
+                          );
+                          if (result == true) {
+                            await loadMonthlyData(showError: true);
+                          }
+                        },
+                      ),
                     ),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: _buildActionButton(
-                      icon: Icons.logout_rounded,
-                      label: "Check Out",
-                      color: Colors.red,
-                      gradientColors: [Colors.red.shade400, Colors.red.shade600],
-                      onPressed: () => showCheckOutSuccess(context),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: _buildActionButton(
+                        icon: Icons.picture_as_pdf_rounded,
+                        label: isExporting ? "Exporting..." : "Export PDF",
+                        color: const Color(0xFF0E0561),
+                        gradientColors: const [
+                          Color(0xFF0E0561),
+                          Color(0xFF3225A2),
+                        ],
+                        enabled: !isExporting,
+                        onPressed: exportPdf,
+                      ),
                     ),
-                  ),
-                ],
-              ),
+                  ],
+                ),
 
-              const SizedBox(height: 12),
-
-              Row(
-                children: [
-                  Expanded(
-                    child: _buildActionButton(
-                      icon: Icons.description_rounded,
-                      label: "Permit",
-                      color: Colors.orange,
-                      gradientColors: [Colors.orange.shade400, Colors.orange.shade600],
-                      onPressed: () async {
-                        final result = await Navigator.push(
-                          context,
-                          MaterialPageRoute(builder: (_) => const PermitScreen()),
-                        );
-                        if (result == true) {
-                          await saveMonthlyStatus("permit");
-                        }
-                      },
-                    ),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: _buildActionButton(
-                      icon: Icons.picture_as_pdf_rounded,
-                      label: "Export PDF",
-                      color: const Color(0xFF0E0561),
-                      gradientColors: [const Color(0xFF0E0561), const Color(0xFF3225A2)],
-                      onPressed: () {
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          const SnackBar(
-                            content: Text("Export PDF clicked"),
-                            behavior: SnackBarBehavior.floating,
-                          ),
-                        );
-                      },
-                    ),
-                  ),
-                ],
-              ),
-
-              const SizedBox(height: 20),
-            ],
+                const SizedBox(height: 20),
+              ],
+            ),
           ),
         ),
       ),
@@ -577,20 +686,17 @@ class _MonthlyAbsenceScreenState extends State<MonthlyAbsenceScreen> with Single
           value,
           style: const TextStyle(
             fontWeight: FontWeight.bold,
-            fontSize: 20,
+            fontSize: 19,
             color: Colors.white,
           ),
         ),
-        const SizedBox(height: 4),
+        const SizedBox(height: 3),
         Row(
           children: [
             Container(
               width: 8,
               height: 8,
-              decoration: BoxDecoration(
-                color: color,
-                shape: BoxShape.circle,
-              ),
+              decoration: BoxDecoration(color: color, shape: BoxShape.circle),
             ),
             const SizedBox(width: 4),
             Text(
@@ -613,7 +719,7 @@ class _MonthlyAbsenceScreenState extends State<MonthlyAbsenceScreen> with Single
     return GestureDetector(
       onTap: onTap,
       child: Container(
-        padding: const EdgeInsets.all(10),
+        padding: const EdgeInsets.all(8),
         decoration: BoxDecoration(
           color: const Color(0xFF0E0561).withOpacity(0.1),
           shape: BoxShape.circle,
@@ -653,17 +759,19 @@ class _MonthlyAbsenceScreenState extends State<MonthlyAbsenceScreen> with Single
     required Color color,
     required List<Color> gradientColors,
     required VoidCallback onPressed,
+    bool enabled = true,
+    bool pill = false,
   }) {
     return GestureDetector(
-      onTap: onPressed,
+      onTap: enabled ? onPressed : null,
       child: Container(
-        padding: const EdgeInsets.symmetric(vertical: 14),
+        padding: const EdgeInsets.symmetric(vertical: 12),
         decoration: BoxDecoration(
           gradient: LinearGradient(colors: gradientColors),
-          borderRadius: BorderRadius.circular(16),
+          borderRadius: BorderRadius.circular(pill ? 30 : 16),
           boxShadow: [
             BoxShadow(
-              color: color.withOpacity(0.3),
+              color: color.withOpacity(0.4),
               blurRadius: 8,
               offset: const Offset(0, 3),
             ),
@@ -672,14 +780,18 @@ class _MonthlyAbsenceScreenState extends State<MonthlyAbsenceScreen> with Single
         child: Row(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            Icon(icon, color: Colors.white, size: 20),
+            Icon(icon, color: Colors.white, size: 18),
             const SizedBox(width: 8),
-            Text(
-              label,
-              style: const TextStyle(
-                color: Colors.white,
-                fontWeight: FontWeight.bold,
-                fontSize: 13,
+            Flexible(
+              child: Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontWeight: FontWeight.w600,
+                  fontSize: 13,
+                ),
               ),
             ),
           ],
