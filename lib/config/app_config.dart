@@ -1,12 +1,14 @@
 import 'package:shared_preferences/shared_preferences.dart';
 
 class AppConfig {
-  static const String baseUrl = 'http://192.168.1.8:8000/api/mobile';
-  static const String imageBaseUrl = 'http://192.168.1.8:8000/storage';
+  static const String baseUrl = 'http://192.168.1.5:8000/api/mobile';
+  static const String imageBaseUrl = 'http://192.168.1.5:8000/storage';
   static const List<String> fallbackBaseUrls = [
     'http://10.0.2.2:8000/api/mobile',
     'http://127.0.0.1:8000/api/mobile',
   ];
+  static const String googleWebClientId =
+      '734913151150-8jhm3lceumi99mdbm50nlr7hp22pphs4.apps.googleusercontent.com';
 
   static String token = '';
 

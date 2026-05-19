@@ -4,8 +4,6 @@ import 'package:absensi_mobile/services/auth_service.dart';
 import 'package:flutter/material.dart';
 import 'main_screen.dart';
 import 'package:google_sign_in/google_sign_in.dart';
-import 'package:firebase_auth/firebase_auth.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 
 class LoginScreen extends StatefulWidget {
   const LoginScreen({super.key});
@@ -95,59 +93,59 @@ class _LoginScreenState extends State<LoginScreen> {
   }
 
   Future<void> signInWithGoogle(BuildContext context) async {
-  try {
-    final GoogleSignInAccount? googleUser =
-        await GoogleSignIn().signIn();
+    if (isLoading) return;
 
-    if (googleUser == null) {
-      print("User cancel login");
-      return;
+    setState(() {
+      isLoading = true;
+    });
+
+    final googleSignIn = GoogleSignIn(
+      serverClientId: AppConfig.googleWebClientId,
+    );
+
+    try {
+      final GoogleSignInAccount? googleUser = await googleSignIn.signIn();
+
+      if (googleUser == null) {
+        return;
+      }
+
+      final GoogleSignInAuthentication googleAuth =
+          await googleUser.authentication;
+      final idToken = googleAuth.idToken;
+
+      if (idToken == null || idToken.isEmpty) {
+        throw const AuthException(message: 'Token Google tidak ditemukan.');
+      }
+
+      await _authService.loginWithGoogle(idToken: idToken);
+      ActivityData.clear();
+
+      if (!context.mounted) return;
+
+      Navigator.of(context).pushAndRemoveUntil(
+        MaterialPageRoute(
+          builder: (context) => const MainScreen(),
+        ),
+        (route) => false,
+      );
+    } on AuthException catch (e) {
+      await googleSignIn.signOut();
+      if (!context.mounted) return;
+      _showErrorSnackBar(e.message);
+    } catch (_) {
+      await googleSignIn.signOut();
+      if (!context.mounted) return;
+      _showErrorSnackBar('Login Google gagal.');
+    } finally {
+      if (mounted) {
+        setState(() {
+          isLoading = false;
+        });
+      }
     }
-
-    final GoogleSignInAuthentication googleAuth =
-        await googleUser.authentication;
-
-    final credential = GoogleAuthProvider.credential(
-      accessToken: googleAuth.accessToken,
-      idToken: googleAuth.idToken,
-    );
-
-    final userCredential = await FirebaseAuth.instance
-        .signInWithCredential(credential);
-
-    final user = userCredential.user;
-
-    print("LOGIN BERHASIL: ${user?.email}");
-
-    ///SIMPAN DATA
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString("name", user?.displayName ?? "");
-    await prefs.setString("email", user?.email ?? "");
-    await prefs.setString("photo", user?.photoURL ?? "");
-    ActivityData.clear();
-    
-
-    ///(DELAY BIAR STABIL)
-    await Future.delayed(const Duration(milliseconds: 500));
-
-    if (!context.mounted) return;
-
-    ///NAVIGASI (PAKAI INI)
-    Navigator.of(context).pushAndRemoveUntil(
-      MaterialPageRoute(
-        builder: (context) => const MainScreen(),
-      ),
-      (route) => false,
-    );
-
-  } catch (e) {
-    print("ERROR GOOGLE SIGN IN: $e");
-
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text("Login gagal")),
-    );
   }
-}
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -558,9 +556,11 @@ class _LoginScreenState extends State<LoginScreen> {
 
                       // GOOGLE BUTTON dengan efek interaktif
                       InkWell(
-                        onTap: () {
-                          signInWithGoogle(context);
-                        },
+                        onTap: isLoading
+                            ? null
+                            : () {
+                                signInWithGoogle(context);
+                              },
                         onHover: (value) {
                           setState(() {
                             isHovered = value;

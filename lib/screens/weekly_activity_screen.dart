@@ -206,7 +206,7 @@ class _WeeklyActivityPageState extends State<WeeklyActivityPage>
               child: pw.Container(
                 width: 190,
                 child: pw.Column(
-                  crossAxisAlignment: pw.CrossAxisAlignment.center,
+                  crossAxisAlignment: pw.CrossAxisAlignment.start,
                   children: [
                     pw.Text(
                       "Indramayu, ${_formatIndonesianDate(periodEnd)}",
@@ -219,7 +219,7 @@ class _WeeklyActivityPageState extends State<WeeklyActivityPage>
                     pw.SizedBox(height: 58),
                     pw.Text(
                       profile.mentorName,
-                      textAlign: pw.TextAlign.center,
+                      textAlign: pw.TextAlign.left,
                       style: pw.TextStyle(
                         fontSize: 8.5,
                         fontWeight: pw.FontWeight.bold,
@@ -230,7 +230,7 @@ class _WeeklyActivityPageState extends State<WeeklyActivityPage>
                     ),
                     pw.Text(
                       profile.mentorPosition,
-                      textAlign: pw.TextAlign.center,
+                      textAlign: pw.TextAlign.left,
                       style: const pw.TextStyle(fontSize: 8.5),
                     ),
                   ],
@@ -1168,16 +1168,49 @@ class _WeeklyActivityPageState extends State<WeeklyActivityPage>
     loadData();
   }
 
+  DateTime _defaultActivityDateForCurrentWeek() {
+    final normalizedDate = DateTime(
+      currentDate.year,
+      currentDate.month,
+      currentDate.day,
+    );
+
+    if (normalizedDate.weekday <= DateTime.friday) {
+      return normalizedDate;
+    }
+
+    return _startOfWorkWeek(normalizedDate);
+  }
+
+  Future<void> _refreshAfterActivitySaved(dynamic result) async {
+    if (result == null || result == false) return;
+
+    final savedDate = result is String
+        ? ActivityData.parseActivityDate(result)
+        : null;
+    if (savedDate != null && !_isSameWorkWeek(savedDate, currentDate)) {
+      setState(() {
+        currentDate = savedDate;
+      });
+    }
+
+    await loadData();
+  }
+
   ///ADD
   Future<void> goToAddScreen() async {
     final result = await Navigator.push(
       context,
-      MaterialPageRoute(builder: (context) => const AddActivityScreen()),
+      MaterialPageRoute(
+        builder: (context) => AddActivityScreen(
+          initialDate: ActivityData.formatStorageDate(
+            _defaultActivityDateForCurrentWeek(),
+          ),
+        ),
+      ),
     );
 
-    if (result == true) {
-      loadData(allowAutoSelectLatestWeek: true);
-    }
+    await _refreshAfterActivitySaved(result);
   }
 
   ///DELETE
@@ -1322,9 +1355,7 @@ class _WeeklyActivityPageState extends State<WeeklyActivityPage>
       ),
     );
 
-    if (result == true) {
-      await loadData();
-    }
+    await _refreshAfterActivitySaved(result);
   }
 
   @override

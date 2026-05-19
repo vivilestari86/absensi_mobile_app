@@ -48,6 +48,27 @@ class AuthService {
         );
   }
 
+  Future<LoginResponse> loginWithGoogle({required String idToken}) async {
+    AuthException? lastConnectionError;
+
+    for (final baseUrl in [_baseUrl, ..._fallbackBaseUrls]) {
+      try {
+        return await _googleLoginWithBaseUrl(
+          baseUrl: baseUrl,
+          idToken: idToken,
+        );
+      } on AuthException catch (e) {
+        if (!e.isConnectionError) rethrow;
+        lastConnectionError = e;
+      }
+    }
+
+    throw lastConnectionError ??
+        AuthException(
+          message: 'Tidak bisa terhubung ke server: $_baseUrl/google-login',
+        );
+  }
+
   Future<LoginResponse> _loginWithBaseUrl({
     required String baseUrl,
     required String email,
@@ -94,6 +115,54 @@ class AuthService {
       );
     } on FormatException {
       throw const AuthException(message: 'Response login tidak valid.');
+    }
+  }
+
+  Future<LoginResponse> _googleLoginWithBaseUrl({
+    required String baseUrl,
+    required String idToken,
+  }) async {
+    try {
+      final uri = Uri.parse('$baseUrl/google-login');
+      final request = await _client.postUrl(uri).timeout(_timeout);
+
+      request.headers.contentType = ContentType.json;
+      request.headers.set(HttpHeaders.acceptHeader, ContentType.json.mimeType);
+      request.write(jsonEncode({'id_token': idToken}));
+
+      final response = await request.close().timeout(_timeout);
+      final responseBody = await response.transform(utf8.decoder).join();
+      final json = _decodeJson(responseBody);
+
+      if (response.statusCode < 200 || response.statusCode >= 300) {
+        throw AuthException(
+          message: _readErrorMessage(json) ?? 'Login Google gagal.',
+          statusCode: response.statusCode,
+        );
+      }
+
+      final loginResponse = LoginResponse.fromJson(json, apiBaseUrl: baseUrl);
+      if (loginResponse.token.isEmpty) {
+        throw const AuthException(message: 'Token login tidak ditemukan.');
+      }
+
+      await saveSession(loginResponse, apiBaseUrl: baseUrl);
+
+      return loginResponse;
+    } on AuthException {
+      rethrow;
+    } on TimeoutException {
+      throw AuthException(
+        message: 'Koneksi login Google timeout: $baseUrl/google-login',
+        isConnectionError: true,
+      );
+    } on SocketException {
+      throw AuthException(
+        message: 'Tidak bisa terhubung ke server: $baseUrl/google-login',
+        isConnectionError: true,
+      );
+    } on FormatException {
+      throw const AuthException(message: 'Response login Google tidak valid.');
     }
   }
 

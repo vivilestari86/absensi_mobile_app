@@ -176,6 +176,7 @@ class _AddActivityScreenState extends State<AddActivityScreen>
 
     try {
       final title = activityController.text.trim();
+      final savedActivityDate = ActivityData.formatStorageDate(selectedDate);
       final syncedActivity = widget.activityId != null
           ? await _syncService.updateActivity(
               id: widget.activityId!,
@@ -197,7 +198,7 @@ class _AddActivityScreenState extends State<AddActivityScreen>
         Activity(
           id: syncedActivity.id,
           title: title,
-          date: ActivityData.formatStorageDate(selectedDate),
+          date: savedActivityDate,
           startTime: _apiTime(startTime),
           endTime: _apiTime(endTime),
         ),
@@ -223,7 +224,7 @@ class _AddActivityScreenState extends State<AddActivityScreen>
         ),
       );
 
-      Navigator.pop(context, true);
+      Navigator.pop(context, savedActivityDate);
     } on MobileSyncException catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
